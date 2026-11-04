@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Water Billing",
+    "slug": "water-billing-system-frontend",
+    "version": "0.1.0",
+    "scheme": "water-billing",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"]
+  }
+}

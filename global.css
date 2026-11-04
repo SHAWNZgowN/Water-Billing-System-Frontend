@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Theme tokens.
+ * Brand values: prototypes/assets/color-palette.md (Ocean/Aqua/Teal/Deep/Navy).
+ * Neutrals and semantic status: prototypes/plumber-ui-glm/style.css (:root and dark block).
+ */
+@layer base {
+  :root {
+    /* Brand — light */
+    --color-primary: #1565c0; /* Ocean */
+    --color-primary-foreground: #ffffff;
+    --color-primary-soft: #e9f3ff;
+    --color-secondary: #1fa9c9; /* Teal */
+    --color-secondary-foreground: #ffffff;
+    --color-accent: #56d4ee; /* Aqua */
+    --color-deep: #0b3d91; /* Deep */
+    --color-ring: #56d4ee; /* Aqua — focus */
+    /* Neutrals — light */
+    --color-background: #f3f7fb;
+    --color-card: #ffffff;
+    --color-popover: #ffffff;
+    --color-surface-2: #f7f9fc;
+    --color-surface-3: #eef3f8;
+    --color-foreground: #102b4d;
+    --color-muted: #718198;
+    --color-border: #dce5ef;
+    --color-bg-input: #eef3f8;
+    /* Semantic status — light */
+    --color-success: #16794a;
+    --color-success-bg: #e9f7ef;
+    --color-warning: #98610a;
+    --color-warning-bg: #fff4d9;
+    --color-destructive: #b93838;
+    --color-destructive-bg: #fdecec;
+    --color-held: #7352a3;
+    --color-held-bg: #f1ebfa;
+    --radius: 18px;
+  }
+
+  .dark {
+    /* Brand — dark */
+    --color-primary: #2e7fe0;
+    --color-primary-foreground: #ffffff;
+    --color-primary-soft: #152e4e;
+    --color-secondary: #35c2de;
+    --color-secondary-foreground: #ffffff;
+    --color-accent: #8ce8f9;
+    --color-deep: #1a5db8;
+    --color-ring: #8ce8f9;
+    /* Neutrals — dark */
+    --color-background: #0b1422;
+    --color-card: #121f31;
+    --color-popover: #121f31;
+    --color-surface-2: #17263a;
+    --color-surface-3: #1c2d44;
+    --color-foreground: #e7f0fb;
+    --color-muted: #9aabc0;
+    --color-border: #2c3d53;
+    --color-bg-input: #1c2d44;
+    /* Semantic status — dark */
+    --color-success: #69d49b;
+    --color-success-bg: #123326;
+    --color-warning: #f0be5a;
+    --color-warning-bg: #3c3019;
+    --color-destructive: #ff8888;
+    --color-destructive-bg: #3d2025;
+    --color-held: #c1a4f4;
+    --color-held-bg: #302543;
+    --radius: 18px;
+  }
+}
