@@ -1,22 +1,54 @@
-import { View } from "react-native";
-import { router } from "expo-router";
+import { useState } from "react";
+import { TextInput, View } from "react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
+import { useAuth } from "@/lib/auth/AuthProvider";
 
-// Placeholder route for #/login (prototype route map). Auth wiring arrives
-// with the authentication ticket; assets/images/logo.svg is reserved for the
-// login hero.
 export default function Login() {
+  const { signIn, message, clearMessage } = useAuth();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async () => {
+    if (!username.trim() || !password || submitting) return;
+    setSubmitting(true);
+    await signIn({ username: username.trim(), password });
+    setSubmitting(false);
+  };
+
   return (
-    <View className="flex-1 items-center justify-center gap-4 bg-background px-6">
-      <Text className="text-3xl font-bold text-foreground">Water Billing</Text>
-      <Text className="text-xl text-primary">Login</Text>
-      <Text className="text-center text-sm text-muted">
-        Placeholder. Sign-in, JWT handling and the login hero design arrive in a
-        later issue.
-      </Text>
-      <Button onPress={() => router.replace("/(tabs)")}>
-        <Text>Continue</Text>
+    <View className="flex-1 justify-center gap-4 bg-background px-6">
+      <Text variant="h1" className="text-foreground">Water Billing</Text>
+      <Text className="text-center text-muted">Meter Reader sign in</Text>
+      <TextInput
+        accessibilityLabel="Username"
+        autoCapitalize="none"
+        autoCorrect={false}
+        className="h-12 rounded-md border border-border bg-card px-4 text-foreground"
+        onChangeText={(value) => { setUsername(value); clearMessage(); }}
+        onSubmitEditing={submit}
+        placeholder="Username"
+        placeholderTextColor="#718198"
+        returnKeyType="next"
+        textContentType="username"
+        value={username}
+      />
+      <TextInput
+        accessibilityLabel="Password"
+        className="h-12 rounded-md border border-border bg-card px-4 text-foreground"
+        onChangeText={(value) => { setPassword(value); clearMessage(); }}
+        onSubmitEditing={submit}
+        placeholder="Password"
+        placeholderTextColor="#718198"
+        returnKeyType="go"
+        secureTextEntry
+        textContentType="password"
+        value={password}
+      />
+      {message ? <Text accessibilityRole="alert" className="text-center text-destructive">{message}</Text> : null}
+      <Button accessibilityLabel="Sign in" disabled={submitting || !username.trim() || !password} onPress={submit}>
+        <Text>{submitting ? "Signing in…" : "Sign in"}</Text>
       </Button>
     </View>
   );
