@@ -4,6 +4,7 @@ import type {
   LoginCredentials,
   TokenPair,
   TokenRefreshResponse,
+  WorklistAssignment,
 } from "@/lib/api/types";
 import { secureTokenStore, type TokenStore } from "@/lib/api/tokenStore";
 
@@ -69,6 +70,11 @@ export class ApiClient {
 
   async signOut(): Promise<void> {
     await this.clearSession();
+  }
+
+  /** Active assignments for the signed-in reader; server order, stops in sequence order. */
+  async listWorklist(): Promise<WorklistAssignment[]> {
+    return this.request<WorklistAssignment[]>("/plumber/worklist/");
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {

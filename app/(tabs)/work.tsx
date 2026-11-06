@@ -1,21 +1,235 @@
-import { View } from "react-native";
-import { Text } from "@/components/ui/text";
+import { useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { Button } from "@/components/ui/button";
+import { Text } from "@/components/ui/text";
 import { useAuth } from "@/lib/auth/AuthProvider";
+import type { ReadingState, WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
+
+export const READING_LABEL: Record<ReadingState, string> = {
+  not_started: "Not started",
+  pending: "Pending",
+  held: "Held",
+  approved: "Approved",
+  rejected: "Rejected",
+};
+
+function formatFetched(epochMs: number) {
+  return new Date(epochMs).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// Assignment list -> ordered stop list -> stop reading state. Submission gating
+// for non-writable stops is display-only here; it lands in a later issue.
+export function WorkScreen({
+  result,
+  onSignOut,
+}: {
+  result: WorklistResult;
+  onSignOut?: () => void;
+}) {
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
+  const [selectedStopId, setSelectedStopId] = useState<number | null>(null);
+  const selectedAssignment =
+    result.assignments.find((item) => item.assignment_id === selectedAssignmentId) ?? null;
+  const selectedStop =
+    selectedAssignment?.stops.find((stop) => stop.route_stop_id === selectedStopId) ?? null;
+
+  return (
+    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+      <View className="gap-1">
+        <Text variant="h1" className="text-left text-foreground">
+          Work
+        </Text>
+        <View className="flex-row items-center gap-2">
+          <Text accessibilityRole="status" className="text-sm text-muted">
+            {result.online ? "Online" : "Offline"}
+          </Text>
+          {result.stale ? (
+            <Text className="text-sm font-medium text-foreground">
+              {"\u00B7"} Showing saved work
+              {result.fetchedAt ? ` from ${formatFetched(result.fetchedAt)}` : ""}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      {result.status === "loading" ? (
+        <View className="items-center gap-2 py-8">
+          <ActivityIndicator accessibilityLabel="Loading your work" />
+          <Text className="text-muted">Loading your work\u2026</Text>
+        </View>
+      ) : result.status === "error" ? (
+        <View className="items-center gap-3 py-8">
+          <Text accessibilityRole="alert" className="text-center text-destructive">
+            {result.error ?? "Couldn't load your work."}
+          </Text>
+          <Button accessibilityLabel="Try again" onPress={result.refresh}>
+            <Text>Try again</Text>
+          </Button>
+        </View>
+      ) : selectedStop ? (
+        <StopDetail
+          assignment={selectedAssignment!}
+          stop={selectedStop}
+          onBack={() => setSelectedStopId(null)}
+        />
+      ) : selectedAssignment ? (
+        <StopList
+          assignment={selectedAssignment}
+          onBack={() => setSelectedAssignmentId(null)}
+          onOpenStop={(stopId) => setSelectedStopId(stopId)}
+        />
+      ) : result.assignments.length === 0 ? (
+        <View className="items-center gap-2 py-8">
+          <Text className="text-center text-foreground">No assignments for this period.</Text>
+          <Text className="text-center text-sm text-muted">
+            You have no assigned routes right now. Your work will appear here when one is
+            assigned.
+          </Text>
+        </View>
+      ) : (
+        <View className="gap-2">
+          {result.assignments.map((assignment) => (
+            <Pressable
+              key={assignment.assignment_id}
+              accessibilityLabel={`Assignment ${assignment.route_name} ${assignment.route_code} ${assignment.billing_period}`}
+              accessibilityRole="button"
+              onPress={() => setSelectedAssignmentId(assignment.assignment_id)}
+              className="gap-1 rounded-md border border-border bg-card p-3 active:bg-accent"
+            >
+              <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
+              <Text className="text-sm text-muted">
+                {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
+                {assignment.status}
+              </Text>
+              <Text className="text-sm text-foreground">
+                Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops}{" "}
+                {"\u00B7"} Remaining {assignment.remaining_stops}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {onSignOut ? (
+        <View className="items-center pt-2">
+          <Button variant="outline" onPress={onSignOut}>
+            <Text>Log out</Text>
+          </Button>
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function StopList({
+  assignment,
+  onBack,
+  onOpenStop,
+}: {
+  assignment: WorklistAssignment;
+  onBack: () => void;
+  onOpenStop: (stopId: number) => void;
+}) {
+  return (
+    <View className="gap-2">
+      <Button variant="ghost" onPress={onBack} className="self-start">
+        <Text>{"\u2190"} Assignments</Text>
+      </Button>
+      <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
+      <Text className="text-sm text-muted">
+        {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
+        {assignment.status}
+      </Text>
+      <Text className="text-sm text-foreground">
+        Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops} {"\u00B7"}{" "}
+        Remaining {assignment.remaining_stops}
+      </Text>
+      {assignment.stops.map((stop) => (
+        <Pressable
+          key={stop.route_stop_id}
+          accessibilityLabel={`Stop ${stop.sequence}: ${stop.account_number} ${stop.customer_name}`}
+          accessibilityRole="button"
+          onPress={() => onOpenStop(stop.route_stop_id)}
+          className="gap-0.5 rounded-md border border-border bg-card p-3 active:bg-accent"
+        >
+          <StopSummary stop={stop} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function StopSummary({ stop }: { stop: WorklistStop }) {
+  return (
+    <>
+      <Text className="font-semibold text-foreground">
+        #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}
+      </Text>
+      <Text className="text-sm text-muted">
+        {stop.address}, {stop.barangay}
+      </Text>
+      <Text className="text-sm text-muted">
+        {stop.account_status} {"\u00B7"} Meter {stop.meter_serial_number} {"\u00B7"}{" "}
+        {stop.meter_is_active ? "active" : "inactive"}
+      </Text>
+      <Text className="text-sm text-foreground">
+        {READING_LABEL[stop.reading_state]}
+        {stop.is_writable ? "" : " \u00B7 Not writable"}
+      </Text>
+    </>
+  );
+}
+
+function StopDetail({
+  assignment,
+  stop,
+  onBack,
+}: {
+  assignment: WorklistAssignment;
+  stop: WorklistStop;
+  onBack: () => void;
+}) {
+  return (
+    <View className="gap-2">
+      <Button variant="ghost" onPress={onBack} className="self-start">
+        <Text>{"\u2190"} Stops</Text>
+      </Button>
+      <Text className="text-sm text-muted">
+        {assignment.route_name} {"\u00B7"} Period {assignment.billing_period}
+      </Text>
+      <Text className="text-lg font-semibold text-foreground">
+        #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}
+      </Text>
+      <Text className="text-sm text-muted">
+        {stop.address}, {stop.barangay}
+      </Text>
+      <Text className="text-sm text-muted">
+        Account {stop.account_status} {"\u00B7"} Meter {stop.meter_serial_number} {"\u00B7"}{" "}
+        {stop.meter_is_active ? "active" : "inactive"}
+      </Text>
+      <Text className="text-base text-foreground">Previous reading: {stop.previous_reading}</Text>
+      <Text className="text-base text-foreground">
+        {stop.current_reading ? `Current reading: ${stop.current_reading}` : "No reading yet for this period"}
+      </Text>
+      <Text className="text-base text-foreground">
+        Review status: {READING_LABEL[stop.reading_state]}
+      </Text>
+      <Text className="text-sm text-muted">
+        {stop.is_writable ? "Ready to record." : "Not writable for this period."}
+      </Text>
+    </View>
+  );
+}
 
 // Placeholder for the worklist: assignment list -> stop list -> stop detail.
 export default function Work() {
   const { signOut } = useAuth();
-  return (
-    <View className="flex-1 items-center justify-center gap-4 bg-background p-6">
-      <Text className="text-2xl font-semibold text-foreground">Work</Text>
-      <Text className="text-center text-sm text-muted">
-        Placeholder for assignments and route stops. Worklist data arrives in a
-        later issue.
-      </Text>
-      <Button variant="outline" onPress={signOut}>
-        <Text>Log out</Text>
-      </Button>
-    </View>
-  );
+  const result = useWorklist();
+  return <WorkScreen result={result} onSignOut={signOut} />;
 }

@@ -1,0 +1,280 @@
+import { fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
+import { ApiClient } from "@/lib/api/client";
+import type { TokenStore } from "@/lib/api/tokenStore";
+import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
+import type { CachedWorklist } from "@/lib/worklist/cache";
+import { WorkScreen } from "@/app/(tabs)/work";
+
+class FakeTokenStore implements TokenStore {
+  refreshToken: string | null = null;
+
+  async getRefreshToken() {
+    return this.refreshToken;
+  }
+
+  async setRefreshToken(token: string) {
+    this.refreshToken = token;
+  }
+
+  async clear() {
+    this.refreshToken = null;
+  }
+}
+
+class InMemoryCache {
+  value: CachedWorklist | null = null;
+
+  async load() {
+    return this.value;
+  }
+
+  async save(assignments: WorklistAssignment[], fetchedAt: number) {
+    this.value = { assignments, fetchedAt };
+  }
+}
+
+const jsonResponse = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+const assignmentResponse = (body: unknown): typeof fetch =>
+  async (input) => {
+    const url = String(input);
+    if (url.endsWith("/token/")) {
+      return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+    }
+    return jsonResponse(200, body);
+  };
+
+const makeClient = (fetcher: typeof fetch) =>
+  new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher);
+
+const stop = (overrides: Partial<WorklistStop> = {}): WorklistStop => ({
+  route_stop_id: 101,
+  sequence: 1,
+  account_number: "ACC-2026-001",
+  customer_name: "Maria Santos",
+  address: "12 Rizal Street",
+  barangay: "Poblacion",
+  account_status: "active",
+  meter_serial_number: "MTR-2026-001",
+  meter_initial_reading: "100.000",
+  meter_is_active: true,
+  is_writable: true,
+  previous_reading: "110.000",
+  reading_state: "not_started",
+  reading_id: null,
+  current_reading: null,
+  consumption: null,
+  is_abnormal: false,
+  meter_condition: null,
+  has_image: false,
+  image_url: null,
+  ...overrides,
+});
+
+const representative: WorklistAssignment[] = [
+  {
+    assignment_id: 42,
+    route_id: 7,
+    route_name: "Poblacion North",
+    route_code: "R-007",
+    billing_period: "2026-01",
+    status: "active",
+    total_stops: 2,
+    completed_stops: 1,
+    remaining_stops: 1,
+    stops: [
+      stop({
+        route_stop_id: 101,
+        sequence: 1,
+        is_writable: false,
+        reading_state: "pending",
+        reading_id: 555,
+        current_reading: "120.500",
+        consumption: "10.500",
+        meter_condition: "normal",
+        has_image: true,
+        image_url: "/api/v1/plumber/readings/555/image/",
+      }),
+      stop({
+        route_stop_id: 102,
+        sequence: 2,
+        account_number: "ACC-2026-002",
+        customer_name: "Jose Cruz",
+        address: "48 Mabini Street",
+        meter_serial_number: "MTR-2026-002",
+        meter_initial_reading: "40.000",
+        previous_reading: "145.000",
+      }),
+    ],
+  },
+];
+
+const readyResult = (overrides: Partial<WorklistResult> = {}): WorklistResult => ({
+  status: "ready",
+  assignments: representative,
+  stale: false,
+  online: true,
+  fetchedAt: 1700000000000,
+  error: null,
+  refresh: () => {},
+  ...overrides,
+});
+
+describe("useWorklist through the seam", () => {
+  it("returns empty assignments and caches them", async () => {
+    const cache = new InMemoryCache();
+    const client = makeClient(assignmentResponse([]));
+    await client.signIn({ username: "reader", password: "secret" });
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    expect(hook.result.current.assignments).toEqual([]);
+    expect(hook.result.current.stale).toBe(false);
+    expect(hook.result.current.online).toBe(true);
+    expect(cache.value?.assignments).toEqual([]);
+  });
+
+  it("preserves server progress totals and completed-stop reading state", async () => {
+    const cache = new InMemoryCache();
+    const client = makeClient(assignmentResponse(representative));
+    await client.signIn({ username: "reader", password: "secret" });
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    const [entry] = hook.result.current.assignments;
+    expect(entry.total_stops).toBe(2);
+    expect(entry.completed_stops).toBe(1);
+    expect(entry.remaining_stops).toBe(1);
+    expect(entry.stops[0].reading_state).toBe("pending");
+    expect(entry.stops[0].current_reading).toBe("120.500");
+    expect(entry.stops[1].reading_state).toBe("not_started");
+  });
+
+  it("serves the cached worklist with a stale marker when offline", async () => {
+    const cache = new InMemoryCache();
+    cache.value = { assignments: representative, fetchedAt: 1700000000000 };
+    const offlineFetch: typeof fetch = async (input) => {
+      if (String(input).endsWith("/token/")) {
+        return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+      }
+      throw new TypeError("Network request failed");
+    };
+    const client = makeClient(offlineFetch);
+    await client.signIn({ username: "reader", password: "secret" });
+    cache.value = { assignments: representative, fetchedAt: 1700000000000 };
+
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    expect(hook.result.current.assignments).toEqual(representative);
+    expect(hook.result.current.stale).toBe(true);
+    expect(hook.result.current.online).toBe(false);
+    expect(hook.result.current.fetchedAt).toBe(1700000000000);
+  });
+
+  it("shows an error when offline with no cached worklist", async () => {
+    const cache = new InMemoryCache();
+    const offlineFetch: typeof fetch = async (input) => {
+      if (String(input).endsWith("/token/")) {
+        return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+      }
+      throw new TypeError("Network request failed");
+    };
+    const client = makeClient(offlineFetch);
+    await client.signIn({ username: "reader", password: "secret" });
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current.error).toMatch(/offline/i);
+    expect(hook.result.current.online).toBe(false);
+  });
+
+  it("shows an error instead of stale data on an HTTP failure", async () => {
+    const cache = new InMemoryCache();
+    cache.value = { assignments: representative, fetchedAt: 1700000000000 };
+    const failingFetch: typeof fetch = async (input) => {
+      if (String(input).endsWith("/token/")) {
+        return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+      }
+      return jsonResponse(500, { detail: "Server error" });
+    };
+    const client = makeClient(failingFetch);
+    await client.signIn({ username: "reader", password: "secret" });
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current.stale).toBe(false);
+  });
+});
+
+describe("Work screen", () => {
+  it("shows assignment cards with route identity and server counts", async () => {
+    const screen = await render(<WorkScreen result={readyResult()} />);
+
+    expect(screen.getByText("Poblacion North")).toBeTruthy();
+    expect(screen.getByText(/R-007/)).toBeTruthy();
+    expect(screen.getByText(/Period 2026-01/)).toBeTruthy();
+    expect(screen.getByText(/Total 2/)).toBeTruthy();
+    expect(screen.getByText(/Completed 1/)).toBeTruthy();
+    expect(screen.getByText(/Remaining 1/)).toBeTruthy();
+    expect(screen.getByText("Online")).toBeTruthy();
+  });
+
+  it("opens an assignment as ordered stops with identity and reading state", async () => {
+    const screen = await render(<WorkScreen result={readyResult()} />);
+
+    await fireEvent.press(screen.getByLabelText(/^Assignment /));
+    expect(screen.getByText(/Maria Santos/)).toBeTruthy();
+    expect(screen.getByText(/Jose Cruz/)).toBeTruthy();
+    expect(screen.getByText(/12 Rizal Street/)).toBeTruthy();
+    expect(screen.getAllByText(/Poblacion/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/active/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/MTR-2026-001/)).toBeTruthy();
+    expect(screen.getByText(/Pending/)).toBeTruthy();
+    expect(screen.getByText(/Not started/)).toBeTruthy();
+    expect(screen.getByText(/Not writable/)).toBeTruthy();
+  });
+
+  it("opens a stop with previous and current reading state", async () => {
+    const screen = await render(<WorkScreen result={readyResult()} />);
+
+    await fireEvent.press(screen.getByLabelText(/^Assignment /));
+    await fireEvent.press(screen.getByLabelText(/^Stop 1:/));
+    expect(screen.getByText(/Previous reading: 110\.000/)).toBeTruthy();
+    expect(screen.getByText(/Current reading: 120\.500/)).toBeTruthy();
+    expect(screen.getByText(/Review status: Pending/)).toBeTruthy();
+    expect(screen.getByText(/Not writable for this period\./)).toBeTruthy();
+  });
+
+  it("renders empty, loading, and error states in field language", async () => {
+    const empty = await render(<WorkScreen result={readyResult({ assignments: [] })} />);
+    expect(empty.getByText(/No assignments for this period\./)).toBeTruthy();
+    await empty.unmount();
+
+    const loading = await render(
+      <WorkScreen result={readyResult({ status: "loading", assignments: [] })} />
+    );
+    expect(loading.getByLabelText("Loading your work")).toBeTruthy();
+    await loading.unmount();
+
+    const failing = await render(
+      <WorkScreen result={readyResult({ status: "error", error: "Couldn't load your work. Check your connection and try again." })} />
+    );
+    expect(failing.getByText(/Couldn't load your work/)).toBeTruthy();
+    expect(failing.getByLabelText("Try again")).toBeTruthy();
+  });
+
+  it("marks cached work as offline and stale", async () => {
+    const screen = await render(
+      <WorkScreen result={readyResult({ stale: true, online: false })} />
+    );
+
+    expect(screen.getByText("Offline")).toBeTruthy();
+    expect(screen.getByText(/Showing saved work/)).toBeTruthy();
+  });
+});
