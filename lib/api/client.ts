@@ -1,7 +1,9 @@
 import { API_BASE_URL } from "@/lib/config";
 import type {
-  ApiErrorBody,
   LoginCredentials,
+  ReadingHistoryEntry,
+  ReadingSubmission,
+  ReadingSubmissionResponse,
   TokenPair,
   TokenRefreshResponse,
   WorklistAssignment,
@@ -13,7 +15,9 @@ type Fetch = typeof fetch;
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** Field-level messages from a 400 response, keyed by request field. */
+    readonly fields: Record<string, string[]> = {}
   ) {
     super(message);
     this.name = "ApiError";
@@ -77,6 +81,19 @@ export class ApiClient {
     return this.request<WorklistAssignment[]>("/plumber/worklist/");
   }
 
+  /** Read-only submitted-reading history for the signed-in reader. */
+  async listReadings(): Promise<ReadingHistoryEntry[]> {
+    return this.request<ReadingHistoryEntry[]>("/plumber/readings/");
+  }
+
+  /** Submit one numeric reading online; the response is server-authoritative. */
+  async submitReading(payload: ReadingSubmission): Promise<ReadingSubmissionResponse> {
+    return this.request<ReadingSubmissionResponse>("/plumber/submission/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!this.accessToken) throw new SessionExpiredError();
 
@@ -131,9 +148,9 @@ export class ApiClient {
   }
 
   private async readResponse<T>(response: Response): Promise<T> {
-    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+    const body: unknown = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new ApiError(body.detail ?? "Request failed. Try again.", response.status);
+      throw new ApiError(errorMessage(body), response.status, errorFields(body));
     }
     return body as T;
   }
@@ -146,6 +163,28 @@ export class ApiClient {
     this.accessToken = null;
     await this.tokenStore.clear();
   }
+}
+
+/** Field-level messages from a DRF error body (``{"field": ["message"]}``). */
+function errorFields(body: unknown): Record<string, string[]> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+  const fields: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (key === "detail" || key === "code" || value == null) continue;
+    const messages = (Array.isArray(value) ? value : [value]).map(String).filter(Boolean);
+    if (messages.length > 0) fields[key] = messages;
+  }
+  return fields;
+}
+
+function errorMessage(body: unknown): string {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const { detail } = body as { detail?: unknown };
+    if (typeof detail === "string" && detail) return detail;
+    const first = Object.values(errorFields(body)).flat()[0];
+    if (first) return first;
+  }
+  return "Request failed. Try again.";
 }
 
 export const apiClient = new ApiClient();

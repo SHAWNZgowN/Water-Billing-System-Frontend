@@ -1,18 +1,12 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { useAuth } from "@/lib/auth/AuthProvider";
-import type { ReadingState, WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
-
-export const READING_LABEL: Record<ReadingState, string> = {
-  not_started: "Not started",
-  pending: "Pending",
-  held: "Held",
-  approved: "Approved",
-  rejected: "Rejected",
-};
 
 function formatFetched(epochMs: number) {
   return new Date(epochMs).toLocaleString(undefined, {
@@ -28,9 +22,11 @@ function formatFetched(epochMs: number) {
 export function WorkScreen({
   result,
   onSignOut,
+  onOpenCapture,
 }: {
   result: WorklistResult;
   onSignOut?: () => void;
+  onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
 }) {
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<number | null>(null);
@@ -77,6 +73,7 @@ export function WorkScreen({
           assignment={selectedAssignment!}
           stop={selectedStop}
           onBack={() => setSelectedStopId(null)}
+          onOpenCapture={onOpenCapture}
         />
       ) : selectedAssignment ? (
         <StopList
@@ -179,7 +176,7 @@ function StopSummary({ stop }: { stop: WorklistStop }) {
         {stop.meter_is_active ? "active" : "inactive"}
       </Text>
       <Text className="text-sm text-foreground">
-        {READING_LABEL[stop.reading_state]}
+        {REVIEW_LABEL[stop.reading_state]}
         {stop.is_writable ? "" : " \u00B7 Not writable"}
       </Text>
     </>
@@ -190,10 +187,12 @@ function StopDetail({
   assignment,
   stop,
   onBack,
+  onOpenCapture,
 }: {
   assignment: WorklistAssignment;
   stop: WorklistStop;
   onBack: () => void;
+  onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
 }) {
   return (
     <View className="gap-2">
@@ -218,18 +217,54 @@ function StopDetail({
         {stop.current_reading ? `Current reading: ${stop.current_reading}` : "No reading yet for this period"}
       </Text>
       <Text className="text-base text-foreground">
-        Review status: {READING_LABEL[stop.reading_state]}
+        Review status: {REVIEW_LABEL[stop.reading_state]}
       </Text>
       <Text className="text-sm text-muted">
-        {stop.is_writable ? "Ready to record." : "Not writable for this period."}
+        {stop.is_writable
+          ? "Ready to record."
+          : `Not writable for this period. ${stopLockReason(stop)}`}
       </Text>
+      {stop.is_writable ? (
+        <Button
+          accessibilityLabel="Record reading"
+          onPress={() => onOpenCapture?.(assignment, stop)}
+        >
+          <Text>Record reading</Text>
+        </Button>
+      ) : null}
     </View>
   );
 }
 
-// Placeholder for the worklist: assignment list -> stop list -> stop detail.
+// Assignment list -> stop list -> stop detail -> full-screen capture route.
 export default function Work() {
   const { signOut } = useAuth();
+  const router = useRouter();
   const result = useWorklist();
-  return <WorkScreen result={result} onSignOut={signOut} />;
+  const { refresh } = result;
+  const firstFocus = useRef(false);
+
+  // Server data is authoritative: refresh after returning from capture.
+  useFocusEffect(
+    useCallback(() => {
+      if (!firstFocus.current) {
+        firstFocus.current = true;
+        return;
+      }
+      refresh();
+    }, [refresh])
+  );
+
+  return (
+    <WorkScreen
+      result={result}
+      onSignOut={signOut}
+      onOpenCapture={(assignment, stop) =>
+        router.push({
+          pathname: "/capture",
+          params: { stop: JSON.stringify(stop), billing_period: assignment.billing_period },
+        })
+      }
+    />
+  );
 }

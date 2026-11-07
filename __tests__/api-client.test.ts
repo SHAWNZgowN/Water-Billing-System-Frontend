@@ -51,6 +51,9 @@ describe("ApiClient", () => {
     const fetcher: typeof fetch = async (input) => {
       const url = String(input);
       urls.push(url);
+      if (url.endsWith("/token/")) {
+        return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+      }
       if (url.endsWith("/token/refresh/")) {
         return jsonResponse(200, { access: "access-2" });
       }

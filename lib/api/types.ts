@@ -15,6 +15,31 @@ export type LoginCredentials = {
 export type ApiErrorBody = {
   detail?: string;
   code?: string;
+  [field: string]: unknown;
+};
+
+/** Structured Meter Condition values accepted by the backend. */
+export type MeterCondition =
+  | "normal"
+  | "damaged"
+  | "leaking"
+  | "inaccessible"
+  | "suspected_tampering"
+  | "other";
+
+/**
+ * One online Meter Reading submission. JSON only in this ticket; optional
+ * meter_image/multipart lands with photo capture.
+ */
+export type ReadingSubmission = {
+  account_number: string;
+  meter_serial_number: string;
+  billing_period: string;
+  reading_date: string;
+  current_reading: string;
+  meter_condition: MeterCondition;
+  remarks: string;
+  client_submission_id: string;
 };
 
 /** Current-period Reading Review Status for one Route Stop (server-authoritative). */
@@ -64,4 +89,61 @@ export type WorklistAssignment = {
   completed_stops: number;
   remaining_stops: number;
   stops: WorklistStop[];
+};
+
+/**
+ * One submitted reading from the read-only history endpoint. Mirrors
+ * ReadingHistorySerializer; every outcome value is server-authoritative.
+ */
+export type ReadingHistoryEntry = {
+  reading_id: number;
+  status: Exclude<ReadingState, "not_started">;
+  account_number: string;
+  meter_serial_number: string;
+  billing_period: string;
+  reading_date: string;
+  current_reading: string;
+  previous_reading: string;
+  consumption: string;
+  is_abnormal: boolean;
+  meter_condition: MeterCondition;
+  route_stop_id: number | null;
+  remarks: string;
+  rejection_reason: string;
+  client_submission_id: string | null;
+  is_billable: boolean;
+  has_image: boolean;
+  image_url: string | null;
+};
+
+/**
+ * Server-authoritative submission result. Mirrors PlumberReadingResponseSerializer;
+ * decimals are strings and every calculated value is displayed verbatim.
+ */
+export type ReadingSubmissionResponse = {
+  reading_id: number;
+  status: Exclude<ReadingState, "not_started">;
+  account_number: string;
+  meter_serial_number: string;
+  billing_period: string;
+  reading_date: string;
+  current_reading: string;
+  previous_reading: string;
+  consumption: string;
+  is_abnormal: boolean;
+  meter_condition: MeterCondition;
+  route_stop_id: number | null;
+  remarks: string;
+  tariff: {
+    id: number;
+    name: string;
+    version: string;
+    effective_date: string;
+  } | null;
+  /** Preview only; submission does not create a Bill. */
+  estimated_amount: string | null;
+  breakdown: Record<string, unknown>[];
+  client_submission_id: string | null;
+  idempotent_replay: boolean;
+  meter_image: string | null;
 };

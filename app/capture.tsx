@@ -1,0 +1,40 @@
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { ScrollView } from "react-native";
+import { Button } from "@/components/ui/button";
+import { Text } from "@/components/ui/text";
+import { CaptureScreen } from "@/components/readings/CaptureScreen";
+import type { WorklistStop } from "@/lib/api/types";
+
+// Full-screen capture route outside the tab bar; the stop arrives as route state.
+export default function Capture() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ stop?: string; billing_period?: string }>();
+  const stop = parseStop(params.stop);
+
+  if (!stop || !params.billing_period) {
+    return (
+      <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+        <Text accessibilityRole="alert" className="text-base text-destructive">
+          This stop could not be opened. Go back and choose it again.
+        </Text>
+        <Button accessibilityLabel="Back to stops" variant="outline" onPress={() => router.back()}>
+          <Text>Back to stops</Text>
+        </Button>
+      </ScrollView>
+    );
+  }
+
+  return (
+    <CaptureScreen stop={stop} billingPeriod={params.billing_period} onDone={() => router.back()} />
+  );
+}
+
+function parseStop(raw: string | undefined): WorklistStop | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as WorklistStop;
+    return typeof parsed?.route_stop_id === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
