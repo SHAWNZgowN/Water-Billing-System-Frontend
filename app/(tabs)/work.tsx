@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,8 @@ import { Text } from "@/components/ui/text";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
+import { SYNC_STATUS_LABEL, queuedForStop, type QueuedSubmission } from "@/lib/sync/queue";
+import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
 
 function formatFetched(epochMs: number) {
@@ -17,14 +19,16 @@ function formatFetched(epochMs: number) {
   });
 }
 
-// Assignment list -> ordered stop list -> stop reading state. Submission gating
-// for non-writable stops is display-only here; it lands in a later issue.
+// Assignment list -> ordered stop list -> stop reading state. Queued readings
+// saved on this device are shown on their stop until the server confirms them.
 export function WorkScreen({
   result,
+  queued = [],
   onSignOut,
   onOpenCapture,
 }: {
   result: WorklistResult;
+  queued?: QueuedSubmission[];
   onSignOut?: () => void;
   onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
 }) {
@@ -72,12 +76,18 @@ export function WorkScreen({
         <StopDetail
           assignment={selectedAssignment!}
           stop={selectedStop}
+          queued={queuedForStop(
+            queued,
+            selectedStop.account_number,
+            selectedAssignment!.billing_period
+          )}
           onBack={() => setSelectedStopId(null)}
           onOpenCapture={onOpenCapture}
         />
       ) : selectedAssignment ? (
         <StopList
           assignment={selectedAssignment}
+          queued={queued}
           onBack={() => setSelectedAssignmentId(null)}
           onOpenStop={(stopId) => setSelectedStopId(stopId)}
         />
@@ -126,10 +136,12 @@ export function WorkScreen({
 
 function StopList({
   assignment,
+  queued,
   onBack,
   onOpenStop,
 }: {
   assignment: WorklistAssignment;
+  queued: QueuedSubmission[];
   onBack: () => void;
   onOpenStop: (stopId: number) => void;
 }) {
@@ -155,14 +167,17 @@ function StopList({
           onPress={() => onOpenStop(stop.route_stop_id)}
           className="gap-0.5 rounded-md border border-border bg-card p-3 active:bg-accent"
         >
-          <StopSummary stop={stop} />
+          <StopSummary
+            stop={stop}
+            queued={queuedForStop(queued, stop.account_number, assignment.billing_period)}
+          />
         </Pressable>
       ))}
     </View>
   );
 }
 
-function StopSummary({ stop }: { stop: WorklistStop }) {
+function StopSummary({ stop, queued }: { stop: WorklistStop; queued: QueuedSubmission | null }) {
   return (
     <>
       <Text className="font-semibold text-foreground">
@@ -179,6 +194,11 @@ function StopSummary({ stop }: { stop: WorklistStop }) {
         {REVIEW_LABEL[stop.reading_state]}
         {stop.is_writable ? "" : " \u00B7 Not writable"}
       </Text>
+      {queued ? (
+        <Text className="text-sm font-medium text-foreground">
+          Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
+        </Text>
+      ) : null}
     </>
   );
 }
@@ -186,11 +206,13 @@ function StopSummary({ stop }: { stop: WorklistStop }) {
 function StopDetail({
   assignment,
   stop,
+  queued,
   onBack,
   onOpenCapture,
 }: {
   assignment: WorklistAssignment;
   stop: WorklistStop;
+  queued: QueuedSubmission | null;
   onBack: () => void;
   onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
 }) {
@@ -219,12 +241,24 @@ function StopDetail({
       <Text className="text-base text-foreground">
         Review status: {REVIEW_LABEL[stop.reading_state]}
       </Text>
+      {queued ? (
+        <View className="gap-1 rounded-md border border-border bg-card p-3">
+          <Text className="text-sm font-medium text-foreground">
+            Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
+          </Text>
+          <Text className="text-sm text-muted">Attempts: {queued.attempts}</Text>
+          {queued.lastError ? (
+            <Text className="text-sm text-muted">Last error: {queued.lastError}</Text>
+          ) : null}
+          <Text className="text-sm text-muted">Submission ID {queued.clientSubmissionId}</Text>
+        </View>
+      ) : null}
       <Text className="text-sm text-muted">
         {stop.is_writable
           ? "Ready to record."
           : `Not writable for this period. ${stopLockReason(stop)}`}
       </Text>
-      {stop.is_writable ? (
+      {stop.is_writable && !queued ? (
         <Button
           accessibilityLabel="Record reading"
           onPress={() => onOpenCapture?.(assignment, stop)}
@@ -239,10 +273,12 @@ function StopDetail({
 // Assignment list -> stop list -> stop detail -> full-screen capture route.
 export default function Work() {
   const { signOut } = useAuth();
+  const { records, revision } = useSubmissionSync();
   const router = useRouter();
   const result = useWorklist();
   const { refresh } = result;
   const firstFocus = useRef(false);
+  const lastRevision = useRef(revision);
 
   // Server data is authoritative: refresh after returning from capture.
   useFocusEffect(
@@ -255,9 +291,17 @@ export default function Work() {
     }, [refresh])
   );
 
+  // A confirmed background retry invalidates the displayed worklist.
+  useEffect(() => {
+    if (revision === lastRevision.current) return;
+    lastRevision.current = revision;
+    refresh();
+  }, [refresh, revision]);
+
   return (
     <WorkScreen
       result={result}
+      queued={records}
       onSignOut={signOut}
       onOpenCapture={(assignment, stop) =>
         router.push({

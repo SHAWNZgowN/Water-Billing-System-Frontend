@@ -18,6 +18,8 @@ import {
 import { CaptureScreen } from "@/components/readings/CaptureScreen";
 import { WorkScreen } from "@/app/(tabs)/work";
 import type { WorklistResult } from "@/lib/worklist/useWorklist";
+import type { SubmissionOutcome } from "@/lib/sync/coordinator";
+import type { QueuedSubmission } from "@/lib/sync/queue";
 
 class FakeTokenStore implements TokenStore {
   refreshToken: string | null = null;
@@ -136,6 +138,27 @@ const readyResult = (): WorklistResult => ({
   refresh: () => {},
 });
 
+const queuedRecord = (overrides: Partial<QueuedSubmission> = {}): QueuedSubmission => ({
+  clientSubmissionId: SUBMISSION.client_submission_id,
+  payload: SUBMISSION,
+  status: "queued",
+  attempts: 1,
+  createdAt: 1700000000000,
+  updatedAt: 1700000000000,
+  nextAttemptAt: 1700000001000,
+  lastError: "Network request failed",
+  serverReadingId: null,
+  ...overrides,
+});
+
+const outcome = ({
+  record = queuedRecord(),
+  ...overrides
+}: Partial<SubmissionOutcome> & { status: SubmissionOutcome["status"] }): SubmissionOutcome => ({
+  record,
+  ...overrides,
+});
+
 describe("reading validation", () => {
   it("requires a value and accepts up to three decimal places", () => {
     expect(validateReadingInput("")).toEqual({
@@ -212,10 +235,12 @@ describe("ApiClient submission through the seam", () => {
 });
 
 describe("Capture screen", () => {
-  it("saves a reading online with the assignment period and current observation date", async () => {
-    const submitReading = jest.fn(async () => SUBMISSION_RESPONSE);
+  it("saves a reading with the assignment period and current observation date", async () => {
+    const save = jest.fn(async () =>
+      outcome({ status: "submitted", response: SUBMISSION_RESPONSE })
+    );
     const screen = await render(
-      <CaptureScreen stop={stop()} billingPeriod="2026-01" client={{ submitReading }} />
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
     );
 
     await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
@@ -226,7 +251,7 @@ describe("Capture screen", () => {
     await waitFor(() => expect(screen.getByText(/Reading submitted/)).toBeTruthy());
     expect(screen.getByText(/Review status: Pending/)).toBeTruthy();
     expect(screen.getByText(/Estimated amount: 125.00 \(preview, not a bill\)/)).toBeTruthy();
-    expect(submitReading).toHaveBeenCalledWith({
+    expect(save).toHaveBeenCalledWith({
       account_number: "ACC-2026-002",
       meter_serial_number: "MTR-2026-002",
       billing_period: "2026-01",
@@ -236,47 +261,88 @@ describe("Capture screen", () => {
       remarks: "Meter box is wet",
       client_submission_id: expect.stringMatching(/^[0-9a-f-]{36}$/i),
     });
-    expect(submitReading).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a durable queued state when the upload cannot reach the server", async () => {
+    const save = jest.fn(async () => outcome({ status: "queued" }));
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
+    );
+
+    await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
+    await fireEvent.press(screen.getByLabelText("Save reading"));
+
+    await waitFor(() => expect(screen.getByText(/Saved for sync/)).toBeTruthy());
+    expect(screen.getByText(/saved on this device/)).toBeTruthy();
+    expect(screen.getByText(/Waiting to sync/)).toBeTruthy();
+    expect(
+      screen.getByText(new RegExp(`Submission ID ${SUBMISSION.client_submission_id}`))
+    ).toBeTruthy();
+  });
+
+  it("shows a durable conflict with no automatic retry", async () => {
+    const save = jest.fn(async () => outcome({ status: "conflict" }));
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
+    );
+
+    await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
+    await fireEvent.press(screen.getByLabelText("Save reading"));
+
+    await waitFor(() => expect(screen.getByText(/Reading conflict/)).toBeTruthy());
+    expect(screen.getByText(/will not be retried automatically/)).toBeTruthy();
+    expect(screen.queryByLabelText("Save reading")).toBeNull();
   });
 
   it("blocks submission client-side when the reading is invalid", async () => {
-    const submitReading = jest.fn(async () => SUBMISSION_RESPONSE);
+    const save = jest.fn(async () => outcome({ status: "submitted", response: SUBMISSION_RESPONSE }));
     const screen = await render(
-      <CaptureScreen stop={stop()} billingPeriod="2026-01" client={{ submitReading }} />
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
     );
 
     await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5001");
     await fireEvent.press(screen.getByLabelText("Save reading"));
 
     expect(screen.getByText(/up to 3 decimal places/)).toBeTruthy();
-    expect(submitReading).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
   });
 
-  it("shows 400 field feedback once and does not retry", async () => {
-    const submitReading = jest.fn(async () => {
-      throw new ApiError("Reading already exists.", 400, {
-        billing_period: ["Reading for account 'ACC-2026-002' and period '2026-01' already exists."],
-      });
-    });
+  it("shows 400 field feedback without a local retry", async () => {
+    const save = jest.fn(async () =>
+      outcome({
+        status: "needs_attention",
+        error: {
+          message: "Reading already exists.",
+          status: 400,
+          fields: {
+            billing_period: [
+              "Reading for account 'ACC-2026-002' and period '2026-01' already exists.",
+            ],
+          },
+        },
+      })
+    );
     const screen = await render(
-      <CaptureScreen stop={stop()} billingPeriod="2026-01" client={{ submitReading }} />
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
     );
 
     await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
     await fireEvent.press(screen.getByLabelText("Save reading"));
 
-    await waitFor(() =>
-      expect(screen.getByText(/already exists/)).toBeTruthy()
-    );
-    expect(submitReading).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText(/already exists/)).toBeTruthy());
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("shows a distinct permission message on 403", async () => {
-    const submitReading = jest.fn(async () => {
-      throw new ApiError("Forbidden.", 403);
-    });
+    const save = jest.fn(async () =>
+      outcome({
+        status: "needs_attention",
+        error: { message: "Forbidden.", status: 403, fields: {} },
+      })
+    );
     const screen = await render(
-      <CaptureScreen stop={stop()} billingPeriod="2026-01" client={{ submitReading }} />
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
     );
 
     await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
@@ -292,6 +358,7 @@ describe("Capture screen", () => {
       <CaptureScreen
         stop={stop({ is_writable: false, reading_state: "pending" })}
         billingPeriod="2026-01"
+        sync={{ save: jest.fn() }}
       />
     );
 
@@ -365,6 +432,21 @@ describe("Work screen capture entry", () => {
     await fireEvent.press(screen.getByLabelText("Record reading"));
 
     expect(onOpenCapture).toHaveBeenCalledWith(assignment, assignment.stops[1]);
+  });
+
+  it("shows a queued reading on its stop and blocks a second capture", async () => {
+    const screen = await render(
+      <WorkScreen result={readyResult()} queued={[queuedRecord()]} />
+    );
+
+    await fireEvent.press(screen.getByLabelText(/^Assignment /));
+    expect(screen.getByText(/Saved on this device/)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText(/^Stop 2:/));
+
+    expect(screen.getByText(/Waiting to sync/)).toBeTruthy();
+    expect(screen.getByText(/Attempts: 1/)).toBeTruthy();
+    expect(screen.getByText(/Last error: Network request failed/)).toBeTruthy();
+    expect(screen.queryByLabelText("Record reading")).toBeNull();
   });
 
   it("shows why a completed stop is locked and offers no capture action", async () => {

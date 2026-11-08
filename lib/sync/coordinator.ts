@@ -1,0 +1,253 @@
+import { ApiError } from "@/lib/api/client";
+import type { ReadingSubmission, ReadingSubmissionResponse } from "@/lib/api/types";
+import type { QueuedSubmission, SubmissionQueue } from "@/lib/sync/queue";
+
+/** Cap on retry delay so an outage never hammers the server or drains the battery. */
+export const MAX_BACKOFF_MS = 60_000;
+
+/** Bounded exponential backoff: 1s, 2s, 4s ... capped at MAX_BACKOFF_MS. */
+export function backoffDelay(attempts: number): number {
+  return Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.max(0, attempts - 1));
+}
+
+export type FailureKind = "retryable" | "authentication" | "conflict" | "needs_attention";
+
+/**
+ * HTTP success is authoritative, so only a non-2xx response lands here.
+ * 409 is a durable conflict; 400/403 need the reader; 401 belongs to the
+ * authentication/refresh path; 429, 5xx and unreachable networks retry.
+ */
+export function classifyFailure(error: unknown): FailureKind {
+  if (!(error instanceof ApiError)) return "retryable";
+  if (error.status === 409) return "conflict";
+  if (error.status === 401) return "authentication";
+  if (error.status === 400 || error.status === 403) return "needs_attention";
+  if (error.status === 429 || error.status >= 500) return "retryable";
+  return "needs_attention";
+}
+
+export type SubmissionOutcome = {
+  status: "submitted" | "queued" | "conflict" | "needs_attention";
+  record: QueuedSubmission;
+  response?: ReadingSubmissionResponse;
+  error?: {
+    message: string;
+    status: number | null;
+    fields: Record<string, string[]>;
+  };
+  failure?: FailureKind;
+};
+
+type Schedule = (callback: () => void, delayMs: number) => unknown;
+type CancelSchedule = (handle: unknown) => void;
+
+export type CoordinatorDeps = {
+  queue: SubmissionQueue;
+  submit(payload: ReadingSubmission): Promise<ReadingSubmissionResponse>;
+  now?: () => number;
+  schedule?: Schedule;
+  cancelSchedule?: CancelSchedule;
+  /** Called after a confirmed success, before the caller refreshes queries. */
+  onSubmitted?(response: ReadingSubmissionResponse, record: QueuedSubmission): void | Promise<void>;
+};
+
+/**
+ * Owns the queued -> uploading -> submitted lifecycle. Every state change is
+ * written to the durable queue first, so a crash or restart resumes safely
+ * with the same client submission id and payload.
+ */
+export class SubmissionCoordinator {
+  private chain: Promise<unknown> = Promise.resolve();
+  private timer: unknown = null;
+  private listeners = new Set<() => void>();
+  private readonly now: () => number;
+  private readonly schedule: Schedule;
+  private readonly cancelSchedule: CancelSchedule;
+
+  constructor(private readonly deps: CoordinatorDeps) {
+    this.now = deps.now ?? Date.now;
+    this.schedule = deps.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+    this.cancelSchedule =
+      deps.cancelSchedule ??
+      ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  }
+
+  /** Notifies UI after any queue change. Returns an unsubscribe function. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** All durable records, oldest first. */
+  list(): Promise<QueuedSubmission[]> {
+    return this.deps.queue.list();
+  }
+
+  /**
+   * Persist the observation before uploading, then attempt it once. An
+   * unchanged resave (same UUID) keeps its original identity; a corrected
+   * needs-attention draft is allowed to update, but a conflict never is.
+   */
+  save(payload: ReadingSubmission): Promise<SubmissionOutcome> {
+    return this.serialize(async () => {
+      const now = this.now();
+      const existing = (await this.deps.queue.list()).find(
+        (record) => record.clientSubmissionId === payload.client_submission_id
+      );
+      if (existing?.status === "conflict") {
+        return {
+          status: "conflict",
+          record: existing,
+          error: {
+            message: existing.lastError ?? "This submission conflicts with an earlier reading.",
+            status: 409,
+            fields: {},
+          },
+          failure: "conflict",
+        };
+      }
+
+      const record: QueuedSubmission = {
+        clientSubmissionId: payload.client_submission_id,
+        payload,
+        status: "queued",
+        attempts: existing?.attempts ?? 0,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        nextAttemptAt: now,
+        lastError: existing?.lastError ?? null,
+        serverReadingId: existing?.serverReadingId ?? null,
+      };
+      await this.deps.queue.put(record);
+      this.notify();
+
+      const outcome = await this.attempt(record);
+      this.scheduleNext();
+      return outcome;
+    });
+  }
+
+  /** Retry every eligible record in order; automatic triggers use this. */
+  sync(options: { force?: boolean } = {}): Promise<void> {
+    return this.serialize(async () => {
+      const records = await this.deps.queue.list();
+      for (const record of records) {
+        if (record.status !== "queued" && record.status !== "uploading") continue;
+        if (!options.force && record.nextAttemptAt > this.now()) continue;
+        const outcome = await this.attempt(record);
+        // Authentication recovery belongs to the sign-in flow, not the queue.
+        if (outcome.failure === "authentication") break;
+      }
+      this.scheduleNext();
+    });
+  }
+
+  /** Explicit user action: ignore backoff and try queued work now. */
+  async retryNow(): Promise<void> {
+    await this.sync({ force: true });
+  }
+
+  private async attempt(record: QueuedSubmission): Promise<SubmissionOutcome> {
+    const startedAt = this.now();
+    const uploading: QueuedSubmission = {
+      ...record,
+      status: "uploading",
+      attempts: record.attempts + 1,
+      updatedAt: startedAt,
+      nextAttemptAt: startedAt,
+    };
+    await this.deps.queue.put(uploading);
+    this.notify();
+
+    try {
+      const response = await this.deps.submit(uploading.payload);
+      const submitted: QueuedSubmission = {
+        ...uploading,
+        serverReadingId: response.reading_id,
+        lastError: null,
+        updatedAt: this.now(),
+      };
+      // Keep the server reading id on record until the queue row is cleared.
+      await this.deps.queue.put(submitted);
+      await this.deps.queue.remove(record.clientSubmissionId);
+      this.notify();
+      try {
+        await this.deps.onSubmitted?.(response, submitted);
+      } catch {
+        // A refresh failure must not turn a confirmed server success into an error.
+      }
+      return { status: "submitted", record: submitted, response };
+    } catch (error) {
+      const failure = classifyFailure(error);
+      const failedAt = this.now();
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Couldn't reach the server. Check your connection.";
+      const updated: QueuedSubmission = {
+        ...uploading,
+        status: statusFor(failure),
+        updatedAt: failedAt,
+        nextAttemptAt:
+          failure === "retryable"
+            ? failedAt + backoffDelay(uploading.attempts)
+            : failure === "authentication"
+              ? failedAt + MAX_BACKOFF_MS
+              : failedAt,
+        lastError: message,
+      };
+      await this.deps.queue.put(updated);
+      this.notify();
+      return {
+        status: statusFor(failure),
+        record: updated,
+        failure,
+        error: {
+          message,
+          status: error instanceof ApiError ? error.status : null,
+          fields: error instanceof ApiError ? error.fields : {},
+        },
+      };
+    }
+  }
+
+  /** Wake up when the oldest queued record's backoff expires. */
+  private scheduleNext() {
+    if (this.timer != null) {
+      this.cancelSchedule(this.timer);
+      this.timer = null;
+    }
+    this.deps.queue
+      .list()
+      .then((records) => {
+        const pending = records.filter((record) => record.status === "queued");
+        if (pending.length === 0) return;
+        const nextAt = Math.min(...pending.map((record) => record.nextAttemptAt));
+        const delay = Math.max(0, nextAt - this.now());
+        this.timer = this.schedule(() => {
+          this.timer = null;
+          void this.sync();
+        }, delay);
+      })
+      .catch(() => {});
+  }
+
+  private serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(task, task);
+    this.chain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+function statusFor(failure: FailureKind): "queued" | "conflict" | "needs_attention" {
+  if (failure === "conflict") return "conflict";
+  if (failure === "needs_attention") return "needs_attention";
+  return "queued";
+}

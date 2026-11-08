@@ -1,0 +1,71 @@
+import type { ReadingSubmission } from "@/lib/api/types";
+
+/**
+ * Queue state for one reading. `queued` and `uploading` are retryable;
+ * `conflict` and `needs_attention` need the reader to act.
+ */
+export type SubmissionStatus = "queued" | "uploading" | "conflict" | "needs_attention";
+
+/** Plain field language for a queue state. */
+export const SYNC_STATUS_LABEL: Record<SubmissionStatus, string> = {
+  queued: "Waiting to sync",
+  uploading: "Uploading",
+  conflict: "Conflict",
+  needs_attention: "Needs attention",
+};
+
+/** One durable submission: full payload plus everything sync needs to resume. */
+export type QueuedSubmission = {
+  clientSubmissionId: string;
+  payload: ReadingSubmission;
+  status: SubmissionStatus;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+  nextAttemptAt: number;
+  lastError: string | null;
+  serverReadingId: number | null;
+};
+
+/**
+ * Durable submission queue behind the data/sync seam (fake this in tests).
+ * Records survive app restarts; the queue is the source of truth for retries.
+ */
+export interface SubmissionQueue {
+  /** Oldest first, so submissions replay in capture order. */
+  list(): Promise<QueuedSubmission[]>;
+  /** Insert or replace one record by client submission id. */
+  put(record: QueuedSubmission): Promise<void>;
+  remove(clientSubmissionId: string): Promise<void>;
+}
+
+/** In-memory queue used by tests and as a fake durable store. */
+export function createMemoryQueue(initial: QueuedSubmission[] = []): SubmissionQueue {
+  const records = new Map(initial.map((record) => [record.clientSubmissionId, { ...record }]));
+  return {
+    async list() {
+      return [...records.values()].sort((a, b) => a.createdAt - b.createdAt);
+    },
+    async put(record) {
+      records.set(record.clientSubmissionId, { ...record });
+    },
+    async remove(clientSubmissionId) {
+      records.delete(clientSubmissionId);
+    },
+  };
+}
+
+/** The queued record for a stop, if its reading has not reached the server yet. */
+export function queuedForStop(
+  records: QueuedSubmission[],
+  accountNumber: string,
+  billingPeriod: string
+): QueuedSubmission | null {
+  return (
+    records.find(
+      (record) =>
+        record.payload.account_number === accountNumber &&
+        record.payload.billing_period === billingPeriod
+    ) ?? null
+  );
+}
