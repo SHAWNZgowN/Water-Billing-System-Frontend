@@ -4,10 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { CaptureScreen } from "@/components/readings/CaptureScreen";
 import type { WorklistStop } from "@/lib/api/types";
+import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
 // Full-screen capture route outside the tab bar; the stop arrives as route state.
 export default function Capture() {
   const router = useRouter();
+  const { save } = useSubmissionSync();
   const params = useLocalSearchParams<{ stop?: string; billing_period?: string }>();
   const stop = parseStop(params.stop);
 
@@ -25,7 +27,12 @@ export default function Capture() {
   }
 
   return (
-    <CaptureScreen stop={stop} billingPeriod={params.billing_period} onDone={() => router.back()} />
+    <CaptureScreen
+      stop={stop}
+      billingPeriod={params.billing_period}
+      sync={{ save }}
+      onDone={() => router.back()}
+    />
   );
 }
 

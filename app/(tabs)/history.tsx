@@ -1,10 +1,11 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { REVIEW_LABEL } from "@/lib/readings/submission";
 import { useReadingHistory, type ReadingHistoryResult } from "@/lib/history/useHistory";
+import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
 /** Read-only submitted-reading history; detail and filters land in their own ticket. */
 export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
@@ -61,8 +62,10 @@ export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
 
 export default function History() {
   const result = useReadingHistory();
+  const { revision } = useSubmissionSync();
   const { refresh } = result;
   const firstFocus = useRef(false);
+  const lastRevision = useRef(revision);
 
   // Server data is authoritative: reload after returning from submission.
   useFocusEffect(
@@ -74,6 +77,13 @@ export default function History() {
       refresh();
     }, [refresh])
   );
+
+  // A confirmed background retry invalidates the displayed history.
+  useEffect(() => {
+    if (revision === lastRevision.current) return;
+    lastRevision.current = revision;
+    refresh();
+  }, [refresh, revision]);
 
   return <HistoryScreen result={result} />;
 }

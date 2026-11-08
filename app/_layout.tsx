@@ -6,11 +6,14 @@ import { useColorScheme } from "nativewind";
 import { PortalHost } from "@rn-primitives/portal";
 import { useEffect } from "react";
 import { AuthProvider, useAuth } from "@/lib/auth/AuthProvider";
+import { SubmissionSyncProvider } from "@/lib/sync/SyncProvider";
 
 export default function RootLayout() {
   return (
     <AuthProvider>
-      <RootNavigator />
+      <SubmissionSyncProvider>
+        <RootNavigator />
+      </SubmissionSyncProvider>
     </AuthProvider>
   );
 }

@@ -5,6 +5,12 @@
     "version": "0.1.0",
     "scheme": "water-billing",
     "userInterfaceStyle": "automatic",
-    "platforms": ["ios", "android"]
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "plugins": [
+      "expo-sqlite"
+    ]
   }
 }

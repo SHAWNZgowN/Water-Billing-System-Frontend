@@ -2,12 +2,14 @@ import { useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
-import { ApiError, apiClient, type ApiClient } from "@/lib/api/client";
 import type {
   MeterCondition,
+  ReadingSubmission,
   ReadingSubmissionResponse,
   WorklistStop,
 } from "@/lib/api/types";
+import type { SubmissionOutcome } from "@/lib/sync/coordinator";
+import { SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
 import {
   METER_CONDITIONS,
   REVIEW_LABEL,
@@ -17,22 +19,27 @@ import {
   validateReadingInput,
 } from "@/lib/readings/submission";
 
-type SubmitClient = Pick<ApiClient, "submitReading">;
+type SubmissionSaver = {
+  save(payload: ReadingSubmission): Promise<SubmissionOutcome>;
+};
 
 const FORM_MESSAGE = "Check the highlighted fields and try again.";
 const PERMISSION_MESSAGE =
   "You don't have permission to submit readings for this stop. Ask your supervisor.";
 
-/** Full-screen numeric reading capture with online submission only. */
+/**
+ * Full-screen numeric reading capture. The reading is saved to the durable
+ * queue before upload; a failed upload stays visible as queued or conflict.
+ */
 export function CaptureScreen({
   stop,
   billingPeriod,
-  client = apiClient,
+  sync,
   onDone,
 }: {
   stop: WorklistStop;
   billingPeriod: string;
-  client?: SubmitClient;
+  sync: SubmissionSaver;
   onDone?: () => void;
 }) {
   const [reading, setReading] = useState("");
@@ -43,7 +50,9 @@ export function CaptureScreen({
   const [message, setMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ReadingSubmissionResponse | null>(null);
-  // Stable for this capture session so an online retry cannot duplicate a reading.
+  const [queued, setQueued] = useState<QueuedSubmission | null>(null);
+  const [conflict, setConflict] = useState<QueuedSubmission | null>(null);
+  // Stable for this capture session so a resave keeps the same submission identity.
   const [submissionId] = useState(createClientSubmissionId);
   const readingDate = observationDate();
 
@@ -62,7 +71,7 @@ export function CaptureScreen({
     setMessage(null);
     setSubmitting(true);
     try {
-      const response = await client.submitReading({
+      const outcome = await sync.save({
         account_number: stop.account_number,
         meter_serial_number: stop.meter_serial_number,
         billing_period: billingPeriod,
@@ -72,24 +81,27 @@ export function CaptureScreen({
         remarks: remarks.trim(),
         client_submission_id: submissionId,
       });
-      setResult(response);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.status === 403) {
-          setMessage(PERMISSION_MESSAGE);
-        } else if (error.status === 400) {
-          setFieldErrors(error.fields);
-          setMessage(error.fields.non_field_errors?.[0] ?? FORM_MESSAGE);
-        } else if (error.status === 409) {
-          setMessage(
-            "This reading conflicts with an earlier submission. Review it before trying again."
-          );
-        } else {
-          setMessage(error.message);
-        }
+
+      if (outcome.status === "submitted" && outcome.response) {
+        setResult(outcome.response);
+      } else if (outcome.status === "queued") {
+        setQueued(outcome.record);
+      } else if (outcome.status === "conflict") {
+        setConflict(outcome.record);
       } else {
-        setMessage("Couldn't reach the server. Check your connection and try again.");
+        const fields = outcome.error?.fields ?? {};
+        setFieldErrors(fields);
+        if (outcome.error?.status === 403) {
+          setMessage(PERMISSION_MESSAGE);
+        } else if (outcome.error?.status === 400) {
+          setMessage(fields.non_field_errors?.[0] ?? FORM_MESSAGE);
+        } else {
+          setMessage(outcome.error?.message ?? FORM_MESSAGE);
+        }
       }
+    } catch {
+      // The durable queue write itself failed, so nothing is safe yet.
+      setMessage("Couldn't save the reading on this device. Try again.");
     } finally {
       setSubmitting(false);
     }
@@ -133,6 +145,42 @@ export function CaptureScreen({
           ) : null}
           <Text className="text-sm text-muted">Reading ID {result.reading_id}</Text>
         </View>
+        <Button accessibilityLabel="Back to stops" onPress={onDone}>
+          <Text>Back to stops</Text>
+        </Button>
+      </ScrollView>
+    );
+  }
+
+  if (conflict) {
+    return (
+      <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+        <Text variant="h2" className="text-foreground">
+          Reading conflict
+        </Text>
+        <Text accessibilityRole="alert" className="text-base text-foreground">
+          This reading conflicts with an earlier submission. It is kept on this device and will
+          not be retried automatically. Review it in the Sync tab before trying again.
+        </Text>
+        <QueuedSummary stop={stop} record={conflict} />
+        <Button accessibilityLabel="Back to stops" onPress={onDone}>
+          <Text>Back to stops</Text>
+        </Button>
+      </ScrollView>
+    );
+  }
+
+  if (queued) {
+    return (
+      <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+        <Text variant="h2" className="text-foreground">
+          Saved for sync
+        </Text>
+        <Text accessibilityRole="status" className="text-base text-foreground">
+          This reading is saved on this device. It will upload automatically when the server is
+          reachable.
+        </Text>
+        <QueuedSummary stop={stop} record={queued} />
         <Button accessibilityLabel="Back to stops" onPress={onDone}>
           <Text>Back to stops</Text>
         </Button>
@@ -250,5 +298,23 @@ export function CaptureScreen({
         <Text>{submitting ? "Saving\u2026" : "Save reading"}</Text>
       </Button>
     </ScrollView>
+  );
+}
+
+function QueuedSummary({ stop, record }: { stop: WorklistStop; record: QueuedSubmission }) {
+  return (
+    <View className="gap-1 rounded-md border border-border bg-card p-3">
+      <Text className="text-base text-foreground">
+        #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}
+      </Text>
+      <Text className="text-sm text-foreground">
+        Status: {SYNC_STATUS_LABEL[record.status]}
+      </Text>
+      <Text className="text-sm text-muted">
+        Last updated {new Date(record.updatedAt).toLocaleString()} {"\u00B7"} Attempts{" "}
+        {record.attempts}
+      </Text>
+      <Text className="text-sm text-muted">Submission ID {record.clientSubmissionId}</Text>
+    </View>
   );
 }
