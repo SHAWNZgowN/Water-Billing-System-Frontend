@@ -52,6 +52,9 @@ export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
               <Text className="text-sm text-foreground">
                 {REVIEW_LABEL[reading.status]} {"\u00B7"} Consumption {reading.consumption}
               </Text>
+              {reading.has_image ? (
+                <Text className="text-sm text-muted">Meter photo attached</Text>
+              ) : null}
             </View>
           ))}
         </View>

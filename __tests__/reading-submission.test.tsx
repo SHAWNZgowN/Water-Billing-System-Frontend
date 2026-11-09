@@ -15,11 +15,36 @@ import {
   observationDate,
   validateReadingInput,
 } from "@/lib/readings/submission";
+import { durablePhotoStore } from "@/lib/readings/photo";
 import { CaptureScreen } from "@/components/readings/CaptureScreen";
 import { WorkScreen } from "@/app/(tabs)/work";
 import type { WorklistResult } from "@/lib/worklist/useWorklist";
 import type { SubmissionOutcome } from "@/lib/sync/coordinator";
 import type { QueuedSubmission } from "@/lib/sync/queue";
+
+jest.mock("expo-camera", () => {
+  const React = require("react");
+  return {
+    CameraView: React.forwardRef(
+      (_props: unknown, ref: React.Ref<{ takePictureAsync: () => Promise<{ uri: string }> }>) => {
+        React.useImperativeHandle(ref, () => ({
+          takePictureAsync: async () => ({ uri: "file://cache/shot.jpg" }),
+        }));
+        return null;
+      }
+    ),
+    useCameraPermissions: () => [{ granted: true }, jest.fn(async () => ({ granted: true }))],
+  };
+});
+
+jest.mock("@/lib/readings/photo", () => ({
+  preparePhoto: jest.fn(
+    async (_cameraUri: string, destination: string) => destination
+  ),
+  durablePhotoDestination: jest.fn(() => "file://documents/meter-photos/uuid.jpg"),
+  durablePhotoStore: { move: jest.fn(), size: jest.fn(), remove: jest.fn() },
+  imageManipulatorCompressor: { compress: jest.fn() },
+}));
 
 class FakeTokenStore implements TokenStore {
   refreshToken: string | null = null;
@@ -365,6 +390,48 @@ describe("Capture screen", () => {
     expect(screen.getByText(/This stop is not writable\./)).toBeTruthy();
     expect(screen.getByText(/already exists for this period/)).toBeTruthy();
     expect(screen.queryByLabelText("Save reading")).toBeNull();
+  });
+
+  it("attaches a captured photo to the draft and submits it with the reading", async () => {
+    const save = jest.fn(async (_payload: ReadingSubmission) =>
+      outcome({ status: "submitted", response: SUBMISSION_RESPONSE })
+    );
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Add photo"));
+    await fireEvent.press(screen.getByLabelText("Take photo"));
+
+    await waitFor(() => expect(screen.getByLabelText("Meter photo preview")).toBeTruthy());
+    await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
+    await fireEvent.press(screen.getByLabelText("Save reading"));
+
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0][0].image_uri).toBe("file://documents/meter-photos/uuid.jpg");
+  });
+
+  it("lets the reader remove the photo so it is not submitted", async () => {
+    const save = jest.fn(async (_payload: ReadingSubmission) =>
+      outcome({ status: "submitted", response: SUBMISSION_RESPONSE })
+    );
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Add photo"));
+    await fireEvent.press(screen.getByLabelText("Take photo"));
+    await waitFor(() => expect(screen.getByLabelText("Remove photo")).toBeTruthy());
+
+    await fireEvent.press(screen.getByLabelText("Remove photo"));
+    await fireEvent.changeText(screen.getByLabelText("Current reading"), "150.5");
+    await fireEvent.press(screen.getByLabelText("Save reading"));
+
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0][0].image_uri).toBeUndefined();
+    expect(durablePhotoStore.remove).toHaveBeenCalledWith(
+      "file://documents/meter-photos/uuid.jpg"
+    );
   });
 });
 
