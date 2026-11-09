@@ -86,11 +86,30 @@ export class ApiClient {
     return this.request<ReadingHistoryEntry[]>("/plumber/readings/");
   }
 
-  /** Submit one numeric reading online; the response is server-authoritative. */
+  /**
+   * Submit one reading: JSON without a photo, multipart form data when the
+   * payload carries a local image. The response is server-authoritative.
+   */
   async submitReading(payload: ReadingSubmission): Promise<ReadingSubmissionResponse> {
+    const { image_uri, ...fields } = payload;
+    if (!image_uri) {
+      return this.request<ReadingSubmissionResponse>("/plumber/submission/", {
+        method: "POST",
+        body: JSON.stringify(fields),
+      });
+    }
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      form.append(key, String(value));
+    }
+    form.append("meter_image", {
+      uri: image_uri,
+      name: image_uri.split(/[\\/]/).pop() ?? "meter.jpg",
+      type: "image/jpeg",
+    } as unknown as Blob);
     return this.request<ReadingSubmissionResponse>("/plumber/submission/", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: form as unknown as BodyInit,
     });
   }
 
@@ -135,7 +154,8 @@ export class ApiClient {
   private async authorizedFetch(path: string, init: RequestInit, access: string) {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${access}`);
-    if (init.body && !headers.has("Content-Type")) {
+    // FormData bodies set their own multipart boundary; never force JSON on them.
+    if (typeof init.body === "string" && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
     return this.fetcher(this.url(path), { ...init, headers });

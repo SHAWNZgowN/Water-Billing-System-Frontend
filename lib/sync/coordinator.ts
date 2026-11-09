@@ -49,6 +49,11 @@ export type CoordinatorDeps = {
   cancelSchedule?: CancelSchedule;
   /** Called after a confirmed success, before the caller refreshes queries. */
   onSubmitted?(response: ReadingSubmissionResponse, record: QueuedSubmission): void | Promise<void>;
+  /**
+   * Called after a confirmed success, for local artifacts such as a queued
+   * meter photo. Never called while a submission is still queued or retrying.
+   */
+  deleteImage?(payload: ReadingSubmission): void | Promise<void>;
 };
 
 /**
@@ -171,6 +176,11 @@ export class SubmissionCoordinator {
       await this.deps.queue.put(submitted);
       await this.deps.queue.remove(record.clientSubmissionId);
       this.notify();
+      try {
+        await this.deps.deleteImage?.(uploading.payload);
+      } catch {
+        // An orphaned local image is harmless; the record is already cleared.
+      }
       try {
         await this.deps.onSubmitted?.(response, submitted);
       } catch {

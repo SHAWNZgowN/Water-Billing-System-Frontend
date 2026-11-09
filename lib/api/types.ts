@@ -28,8 +28,10 @@ export type MeterCondition =
   | "other";
 
 /**
- * One online Meter Reading submission. JSON only in this ticket; optional
- * meter_image/multipart lands with photo capture.
+ * One online Meter Reading submission. JSON only until a meter photo is
+ * attached; `image_uri` is the local durable file path of that photo and is
+ * never sent as a JSON field — with one present the client submits multipart
+ * form data instead.
  */
 export type ReadingSubmission = {
   account_number: string;
@@ -40,6 +42,7 @@ export type ReadingSubmission = {
   meter_condition: MeterCondition;
   remarks: string;
   client_submission_id: string;
+  image_uri?: string;
 };
 
 /** Current-period Reading Review Status for one Route Stop (server-authoritative). */

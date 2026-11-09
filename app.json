@@ -10,7 +10,13 @@
       "android"
     ],
     "plugins": [
-      "expo-sqlite"
+      "expo-sqlite",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "The app uses the camera to attach a meter photo to a reading."
+        }
+      ]
     ]
   }
 }

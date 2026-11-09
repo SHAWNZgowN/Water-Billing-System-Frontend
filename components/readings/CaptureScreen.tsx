@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Pressable, ScrollView, TextInput, View } from "react-native";
+import { useRef, useState } from "react";
+import { Image, Pressable, ScrollView, TextInput, View } from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import type {
@@ -10,6 +11,12 @@ import type {
 } from "@/lib/api/types";
 import type { SubmissionOutcome } from "@/lib/sync/coordinator";
 import { SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
+import {
+  durablePhotoDestination,
+  durablePhotoStore,
+  imageManipulatorCompressor,
+  preparePhoto,
+} from "@/lib/readings/photo";
 import {
   METER_CONDITIONS,
   REVIEW_LABEL,
@@ -52,9 +59,51 @@ export function CaptureScreen({
   const [result, setResult] = useState<ReadingSubmissionResponse | null>(null);
   const [queued, setQueued] = useState<QueuedSubmission | null>(null);
   const [conflict, setConflict] = useState<QueuedSubmission | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const cameraRef = useRef<CameraView>(null);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   // Stable for this capture session so a resave keeps the same submission identity.
   const [submissionId] = useState(createClientSubmissionId);
   const readingDate = observationDate();
+
+  const openCamera = async () => {
+    const granted = cameraPermission?.granted ?? (await requestCameraPermission()).granted;
+    if (granted) {
+      setCameraOpen(true);
+    } else {
+      setMessage("Camera access is needed to attach a meter photo.");
+    }
+  };
+
+  const takePhoto = async () => {
+    if (!cameraRef.current || photoBusy) return;
+    setPhotoBusy(true);
+    try {
+      const shot = await cameraRef.current.takePictureAsync();
+      if (!shot?.uri) throw new Error("The camera did not return a photo.");
+      // Compress under the upload cap and move out of the cache before the
+      // reading can be queued, so a restart can never orphan the photo.
+      const durable = await preparePhoto(
+        shot.uri,
+        durablePhotoDestination(submissionId),
+        durablePhotoStore,
+        imageManipulatorCompressor
+      );
+      setPhotoUri(durable);
+      setCameraOpen(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Couldn't save the photo.");
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const removePhoto = () => {
+    if (photoUri) void durablePhotoStore.remove(photoUri);
+    setPhotoUri(null);
+  };
 
   const submit = async () => {
     if (submitting || !stop.is_writable) return;
@@ -80,6 +129,7 @@ export function CaptureScreen({
         meter_condition: condition,
         remarks: remarks.trim(),
         client_submission_id: submissionId,
+        image_uri: photoUri ?? undefined,
       });
 
       if (outcome.status === "submitted" && outcome.response) {
@@ -106,6 +156,27 @@ export function CaptureScreen({
       setSubmitting(false);
     }
   };
+
+  if (cameraOpen) {
+    return (
+      <View className="flex-1 bg-black">
+        <CameraView ref={cameraRef} style={{ flex: 1 }} facing="back" />
+        <View className="flex-row justify-center gap-3 p-4">
+          <Button
+            accessibilityLabel="Cancel photo"
+            variant="outline"
+            disabled={photoBusy}
+            onPress={() => setCameraOpen(false)}
+          >
+            <Text>Cancel</Text>
+          </Button>
+          <Button accessibilityLabel="Take photo" disabled={photoBusy} onPress={takePhoto}>
+            <Text>{photoBusy ? "Saving\u2026" : "Take photo"}</Text>
+          </Button>
+        </View>
+      </View>
+    );
+  }
 
   if (result) {
     return (
@@ -277,6 +348,35 @@ export function CaptureScreen({
         placeholderTextColor="#718198"
         value={remarks}
       />
+
+      <Text className="text-sm font-medium text-foreground">Meter photo (optional)</Text>
+      {photoUri ? (
+        <View className="gap-2">
+          <Image
+            accessibilityLabel="Meter photo preview"
+            className="h-40 w-full rounded-md bg-card"
+            source={{ uri: photoUri }}
+            resizeMode="cover"
+          />
+          <Button
+            accessibilityLabel="Remove photo"
+            variant="outline"
+            disabled={submitting}
+            onPress={removePhoto}
+          >
+            <Text>Remove photo</Text>
+          </Button>
+        </View>
+      ) : (
+        <Button
+          accessibilityLabel="Add photo"
+          variant="outline"
+          disabled={submitting}
+          onPress={openCamera}
+        >
+          <Text>Add photo</Text>
+        </Button>
+      )}
 
       {fieldErrors.account_number?.[0] ?? fieldErrors.meter_serial_number?.[0] ? (
         <Text accessibilityRole="alert" className="text-sm text-destructive">

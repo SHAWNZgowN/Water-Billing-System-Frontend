@@ -4,6 +4,7 @@ import NetInfo from "@react-native-community/netinfo";
 import { apiClient } from "@/lib/api/client";
 import type { ReadingSubmission } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/AuthProvider";
+import { durablePhotoStore } from "@/lib/readings/photo";
 import { SubmissionCoordinator, type SubmissionOutcome } from "@/lib/sync/coordinator";
 import type { QueuedSubmission } from "@/lib/sync/queue";
 import { sqliteSubmissionQueue } from "@/lib/sync/sqliteQueue";
@@ -33,6 +34,9 @@ export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
       new SubmissionCoordinator({
         queue: sqliteSubmissionQueue,
         submit: (payload) => apiClient.submitReading(payload),
+        // The queued photo outlives every retry; delete it only on success.
+        deleteImage: (payload) =>
+          payload.image_uri ? durablePhotoStore.remove(payload.image_uri) : undefined,
         onSubmitted: () => setRevision((value) => value + 1),
       }),
     []
