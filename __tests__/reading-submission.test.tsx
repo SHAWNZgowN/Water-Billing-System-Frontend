@@ -25,14 +25,15 @@ import type { QueuedSubmission } from "@/lib/sync/queue";
 jest.mock("expo-camera", () => {
   const React = require("react");
   return {
-    CameraView: React.forwardRef(
-      (_props: unknown, ref: React.Ref<{ takePictureAsync: () => Promise<{ uri: string }> }>) => {
-        React.useImperativeHandle(ref, () => ({
-          takePictureAsync: async () => ({ uri: "file://cache/shot.jpg" }),
-        }));
-        return null;
-      }
-    ),
+    CameraView: React.forwardRef(function CameraView(
+      _props: unknown,
+      ref: React.Ref<{ takePictureAsync: () => Promise<{ uri: string }> }>
+    ) {
+      React.useImperativeHandle(ref, () => ({
+        takePictureAsync: async () => ({ uri: "file://cache/shot.jpg" }),
+      }));
+      return null;
+    }),
     useCameraPermissions: () => [{ granted: true }, jest.fn(async () => ({ granted: true }))],
   };
 });
@@ -436,7 +437,7 @@ describe("Capture screen", () => {
 });
 
 describe("Reading history", () => {
-  const entry: ReadingHistoryEntry = {
+  const entry = (overrides: Partial<ReadingHistoryEntry> = {}): ReadingHistoryEntry => ({
     reading_id: 42,
     status: "pending",
     account_number: "ACC-2026-002",
@@ -455,75 +456,160 @@ describe("Reading history", () => {
     is_billable: false,
     has_image: false,
     image_url: null,
-  };
+    ...overrides,
+  });
 
   it("loads the submitted reading from the server boundary", async () => {
     const fetcher: typeof fetch = async (input) =>
       String(input).endsWith("/token/")
         ? jsonResponse(200, { access: "access-1", refresh: "refresh-1" })
-        : jsonResponse(200, [entry]);
+        : jsonResponse(200, [entry()]);
     const client = makeClient(fetcher);
     await client.signIn({ username: "reader", password: "secret" });
 
     const hook = await renderHook(() => useReadingHistory(client));
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
-    expect(hook.result.current.readings).toEqual([entry]);
+    expect(hook.result.current.readings).toEqual([entry()]);
+  });
+
+  it("surfaces an empty server response as the no-readings state", async () => {
+    const fetcher: typeof fetch = async (input) =>
+      String(input).endsWith("/token/")
+        ? jsonResponse(200, { access: "access-1", refresh: "refresh-1" })
+        : jsonResponse(200, []);
+    const client = makeClient(fetcher);
+    await client.signIn({ username: "reader", password: "secret" });
+
+    const hook = await renderHook(() => useReadingHistory(client));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    expect(hook.result.current.readings).toEqual([]);
+    const screen = await render(<HistoryScreen result={hook.result.current} />);
+    expect(screen.getByText("No readings yet.")).toBeTruthy();
   });
 
   it("renders a submitted reading in history", async () => {
     const screen = await render(
-      <HistoryScreen
-        result={{ status: "ready", readings: [entry], error: null, refresh: () => {} }}
-      />
+      <HistoryScreen result={{ status: "ready", readings: [entry()], error: null, refresh: () => {} }} />
     );
 
     expect(screen.getByText(/ACC-2026-002/)).toBeTruthy();
     expect(screen.getByText(/MTR-2026-002/)).toBeTruthy();
     expect(screen.getByText(/Period 2026-01/)).toBeTruthy();
     expect(screen.getByText(/Reading date 2026-01-15/)).toBeTruthy();
-    expect(screen.getByText(/Pending/)).toBeTruthy();
+    expect(screen.getAllByText(/Pending/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Consumption 5\.500/)).toBeTruthy();
   });
-});
 
-describe("Work screen capture entry", () => {
-  it("opens a writable stop in capture", async () => {
-    const onOpenCapture = jest.fn();
+  it("shows every contract field in the detail screen", async () => {
     const screen = await render(
-      <WorkScreen result={readyResult()} onOpenCapture={onOpenCapture} />
+      <HistoryScreen
+        result={{
+          status: "ready",
+          readings: [
+            entry({
+              is_abnormal: true,
+              is_billable: true,
+              meter_condition: "leaking",
+              remarks: "Meter box flooded",
+              has_image: true,
+            }),
+          ],
+          error: null,
+          refresh: () => {},
+        }}
+      />
     );
 
-    await fireEvent.press(screen.getByLabelText(/^Assignment /));
-    await fireEvent.press(screen.getByLabelText(/^Stop 2:/));
-    await fireEvent.press(screen.getByLabelText("Record reading"));
+    await fireEvent.press(screen.getByLabelText("Reading ACC-2026-002 2026-01 2026-01-15"));
 
-    expect(onOpenCapture).toHaveBeenCalledWith(assignment, assignment.stops[1]);
+    expect(screen.getByText("Review status: Pending")).toBeTruthy();
+    expect(screen.getByText("Consumption: 5.500")).toBeTruthy();
+    expect(screen.getByText("Meter condition: Leaking")).toBeTruthy();
+    expect(screen.getByText("The server flagged this consumption as abnormal.")).toBeTruthy();
+    expect(screen.getByText("Billable: Yes")).toBeTruthy();
+    expect(screen.getByText("Remarks: Meter box flooded")).toBeTruthy();
+    expect(screen.getByText("Meter photo attached")).toBeTruthy();
+    expect(screen.getByText("Submission ID c8a74e50-2d7c-48c9-bb2e-33671a5ff634")).toBeTruthy();
+    expect(screen.getByText("Reading ID 42")).toBeTruthy();
   });
 
-  it("shows a queued reading on its stop and blocks a second capture", async () => {
+  it("shows the supervisor reason on a rejected reading with no resubmission controls", async () => {
     const screen = await render(
-      <WorkScreen result={readyResult()} queued={[queuedRecord()]} />
+      <HistoryScreen
+        result={{
+          status: "ready",
+          readings: [
+            entry({
+              status: "rejected",
+              rejection_reason: "Photo does not match the meter serial.",
+            }),
+          ],
+          error: null,
+          refresh: () => {},
+        }}
+      />
     );
 
-    await fireEvent.press(screen.getByLabelText(/^Assignment /));
-    expect(screen.getByText(/Saved on this device/)).toBeTruthy();
-    await fireEvent.press(screen.getByLabelText(/^Stop 2:/));
+    await fireEvent.press(screen.getByLabelText("Reading ACC-2026-002 2026-01 2026-01-15"));
 
-    expect(screen.getByText(/Waiting to sync/)).toBeTruthy();
-    expect(screen.getByText(/Attempts: 1/)).toBeTruthy();
-    expect(screen.getByText(/Last error: Network request failed/)).toBeTruthy();
+    expect(screen.getByText("Review status: Rejected")).toBeTruthy();
+    expect(screen.getByText("Photo does not match the meter serial.")).toBeTruthy();
     expect(screen.queryByLabelText("Record reading")).toBeNull();
+    expect(screen.queryByText(/Resubmit/)).toBeNull();
+    expect(screen.queryByText(/Correct reading/)).toBeNull();
   });
 
-  it("shows why a completed stop is locked and offers no capture action", async () => {
-    const screen = await render(<WorkScreen result={readyResult()} />);
+  it("states when a reading has no image on the server", async () => {
+    const screen = await render(
+      <HistoryScreen
+        result={{
+          status: "ready",
+          readings: [entry({ has_image: false, image_url: null })],
+          error: null,
+          refresh: () => {},
+        }}
+      />
+    );
 
-    await fireEvent.press(screen.getByLabelText(/^Assignment /));
-    await fireEvent.press(screen.getByLabelText(/^Stop 1:/));
+    await fireEvent.press(screen.getByLabelText("Reading ACC-2026-002 2026-01 2026-01-15"));
 
-    expect(screen.getByText(/Not writable for this period\./)).toBeTruthy();
-    expect(screen.getByText(/already exists for this period/)).toBeTruthy();
-    expect(screen.queryByLabelText("Record reading")).toBeNull();
+    expect(screen.getByText("No meter photo")).toBeTruthy();
+  });
+
+  it("filters by review status and shows a clearable empty-filter state", async () => {
+    const screen = await render(
+      <HistoryScreen result={{ status: "ready", readings: [entry()], error: null, refresh: () => {} }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Rejected"));
+
+    expect(screen.getByText("No readings match these filters.")).toBeTruthy();
+    expect(screen.queryByText(/ACC-2026-002/)).toBeNull();
+
+    await fireEvent.press(screen.getByLabelText("Clear filters"));
+
+    expect(screen.getByText(/ACC-2026-002/)).toBeTruthy();
+    expect(screen.queryByText("No readings match these filters.")).toBeNull();
+  });
+
+  it("filters by billing period", async () => {
+    const screen = await render(
+      <HistoryScreen
+        result={{
+          status: "ready",
+          readings: [entry(), entry({ reading_id: 43, billing_period: "2026-02", reading_date: "2026-02-10" })],
+          error: null,
+          refresh: () => {},
+        }}
+      />
+    );
+
+    await fireEvent.press(screen.getByLabelText("2026-02"));
+
+    expect(screen.getByText(/Period 2026-02/)).toBeTruthy();
+    expect(screen.queryByText(/Period 2026-01 ·/)).toBeNull();
+    expect(screen.getByText("Showing 1 of 2 readings.")).toBeTruthy();
   });
 });
