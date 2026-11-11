@@ -113,15 +113,41 @@ export class ApiClient {
     });
   }
 
+  /**
+   * Meter photo bytes through the permission-checked image endpoint. The
+   * server `image_url` is never fetched as public media.
+   */
+  async readingImage(readingId: number): Promise<string> {
+    return this.withAuth(`/plumber/readings/${readingId}/image/`, {}, async (response) => {
+      if (!response.ok) {
+        const body: unknown = await response.json().catch(() => ({}));
+        throw apiError(body, response.status);
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const contentType = response.headers.get("Content-Type")?.split(";")[0] || "image/jpeg";
+      // shortcut: the whole photo is held as a base64 data URI, move it to a cache file if photos grow past a few MB.
+      return `data:${contentType};base64,${toBase64(bytes)}`;
+    });
+  }
+
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.withAuth(path, init, (response) => this.readResponse<T>(response));
+  }
+
+  /** Run an authenticated fetch, refreshing once and replaying on a 401. */
+  private async withAuth<T>(
+    path: string,
+    init: RequestInit,
+    read: (response: Response) => Promise<T>
+  ): Promise<T> {
     if (!this.accessToken) throw new SessionExpiredError();
 
     const firstResponse = await this.authorizedFetch(path, init, this.accessToken);
-    if (firstResponse.status !== 401) return this.readResponse<T>(firstResponse);
+    if (firstResponse.status !== 401) return read(firstResponse);
 
     try {
       const access = await this.refreshAccess();
-      return this.readResponse<T>(await this.authorizedFetch(path, init, access));
+      return await read(await this.authorizedFetch(path, init, access));
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         await this.clearSession();
@@ -169,9 +195,7 @@ export class ApiClient {
 
   private async readResponse<T>(response: Response): Promise<T> {
     const body: unknown = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new ApiError(errorMessage(body), response.status, errorFields(body));
-    }
+    if (!response.ok) throw apiError(body, response.status);
     return body as T;
   }
 
@@ -183,6 +207,26 @@ export class ApiClient {
     this.accessToken = null;
     await this.tokenStore.clear();
   }
+}
+
+function apiError(body: unknown, status: number) {
+  return new ApiError(errorMessage(body), status, errorFields(body));
+}
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function toBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 3) {
+    const first = bytes[index];
+    const second = bytes[index + 1];
+    const third = bytes[index + 2];
+    const triplet = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
+    out += BASE64_ALPHABET[(triplet >> 18) & 63] + BASE64_ALPHABET[(triplet >> 12) & 63];
+    out += second === undefined ? "=" : BASE64_ALPHABET[(triplet >> 6) & 63];
+    out += third === undefined ? "=" : BASE64_ALPHABET[triplet & 63];
+  }
+  return out;
 }
 
 /** Field-level messages from a DRF error body (``{"field": ["message"]}``). */
