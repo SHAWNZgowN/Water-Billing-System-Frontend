@@ -22,7 +22,8 @@ function RootNavigator() {
   const { colorScheme } = useColorScheme();
   const { status } = useAuth();
   const segments = useSegments();
-  const onLogin = segments[0] !== "(tabs)" && segments[0] !== "capture";
+  const onLogin =
+    segments[0] !== "(tabs)" && segments[0] !== "capture" && segments[0] !== "image";
 
   useEffect(() => {
     if (status === "loading") return;

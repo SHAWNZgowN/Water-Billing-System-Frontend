@@ -26,11 +26,13 @@ export function WorkScreen({
   queued = [],
   onSignOut,
   onOpenCapture,
+  onOpenImage,
 }: {
   result: WorklistResult;
   queued?: QueuedSubmission[];
   onSignOut?: () => void;
   onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
+  onOpenImage?: (readingId: number) => void;
 }) {
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<number | null>(null);
@@ -83,6 +85,7 @@ export function WorkScreen({
           )}
           onBack={() => setSelectedStopId(null)}
           onOpenCapture={onOpenCapture}
+          onOpenImage={onOpenImage}
         />
       ) : selectedAssignment ? (
         <StopList
@@ -209,13 +212,17 @@ function StopDetail({
   queued,
   onBack,
   onOpenCapture,
+  onOpenImage,
 }: {
   assignment: WorklistAssignment;
   stop: WorklistStop;
   queued: QueuedSubmission | null;
   onBack: () => void;
   onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
+  onOpenImage?: (readingId: number) => void;
 }) {
+  const readingId = stop.reading_id;
+
   return (
     <View className="gap-2">
       <Button variant="ghost" onPress={onBack} className="self-start">
@@ -241,6 +248,15 @@ function StopDetail({
       <Text className="text-base text-foreground">
         Review status: {REVIEW_LABEL[stop.reading_state]}
       </Text>
+      {stop.has_image && readingId != null ? (
+        <Button
+          accessibilityLabel="View meter photo"
+          variant="outline"
+          onPress={() => onOpenImage?.(readingId)}
+        >
+          <Text>View meter photo</Text>
+        </Button>
+      ) : null}
       {queued ? (
         <View className="gap-1 rounded-md border border-border bg-card p-3">
           <Text className="text-sm font-medium text-foreground">
@@ -308,6 +324,9 @@ export default function Work() {
           pathname: "/capture",
           params: { stop: JSON.stringify(stop), billing_period: assignment.billing_period },
         })
+      }
+      onOpenImage={(readingId) =>
+        router.push({ pathname: "/image", params: { reading_id: String(readingId) } })
       }
     />
   );

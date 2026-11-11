@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import type { ReadingHistoryEntry, ReadingState } from "@/lib/api/types";
@@ -41,7 +41,13 @@ function Chip({
  * Read-only submitted-reading history with filters and a server-authoritative
  * detail view. The client displays contract values verbatim and computes nothing.
  */
-export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
+export function HistoryScreen({
+  result,
+  onOpenImage,
+}: {
+  result: ReadingHistoryResult;
+  onOpenImage?: (readingId: number) => void;
+}) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [periodFilter, setPeriodFilter] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<ReadingState | null>(null);
@@ -51,7 +57,11 @@ export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
   if (selected) {
     return (
       <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
-        <ReadingDetail reading={selected} onBack={() => setSelectedId(null)} />
+        <ReadingDetail
+          reading={selected}
+          onBack={() => setSelectedId(null)}
+          onOpenImage={onOpenImage}
+        />
       </ScrollView>
     );
   }
@@ -176,7 +186,15 @@ export function HistoryScreen({ result }: { result: ReadingHistoryResult }) {
 }
 
 /** Everything the read-only contract exposes, shown verbatim from the server. */
-function ReadingDetail({ reading, onBack }: { reading: ReadingHistoryEntry; onBack: () => void }) {
+function ReadingDetail({
+  reading,
+  onBack,
+  onOpenImage,
+}: {
+  reading: ReadingHistoryEntry;
+  onBack: () => void;
+  onOpenImage?: (readingId: number) => void;
+}) {
   return (
     <View className="gap-2">
       <Button variant="ghost" onPress={onBack} className="self-start">
@@ -221,6 +239,15 @@ function ReadingDetail({ reading, onBack }: { reading: ReadingHistoryEntry; onBa
       <Text className="text-sm text-foreground">
         {reading.has_image ? "Meter photo attached" : "No meter photo"}
       </Text>
+      {reading.has_image ? (
+        <Button
+          accessibilityLabel="View meter photo"
+          variant="outline"
+          onPress={() => onOpenImage?.(reading.reading_id)}
+        >
+          <Text>View meter photo</Text>
+        </Button>
+      ) : null}
       <Text className="text-sm text-muted">Submission ID {reading.client_submission_id}</Text>
       <Text className="text-sm text-muted">Reading ID {reading.reading_id}</Text>
       <Text className="text-sm text-muted">
@@ -232,6 +259,7 @@ function ReadingDetail({ reading, onBack }: { reading: ReadingHistoryEntry; onBa
 
 export default function History() {
   const result = useReadingHistory();
+  const router = useRouter();
   const { revision } = useSubmissionSync();
   const { refresh } = result;
   const firstFocus = useRef(false);
@@ -255,5 +283,12 @@ export default function History() {
     refresh();
   }, [refresh, revision]);
 
-  return <HistoryScreen result={result} />;
+  return (
+    <HistoryScreen
+      result={result}
+      onOpenImage={(readingId) =>
+        router.push({ pathname: "/image", params: { reading_id: String(readingId) } })
+      }
+    />
+  );
 }
