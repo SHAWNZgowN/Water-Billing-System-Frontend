@@ -121,6 +121,7 @@ export class SubmissionCoordinator {
         updatedAt: now,
         nextAttemptAt: now,
         lastError: existing?.lastError ?? null,
+        lastErrorStatus: existing?.lastErrorStatus ?? null,
         serverReadingId: existing?.serverReadingId ?? null,
       };
       await this.deps.queue.put(record);
@@ -133,10 +134,11 @@ export class SubmissionCoordinator {
   }
 
   /** Retry every eligible record in order; automatic triggers use this. */
-  sync(options: { force?: boolean } = {}): Promise<void> {
+  sync(options: { force?: boolean; only?: string } = {}): Promise<void> {
     return this.serialize(async () => {
       const records = await this.deps.queue.list();
       for (const record of records) {
+        if (options.only && record.clientSubmissionId !== options.only) continue;
         if (record.status !== "queued" && record.status !== "uploading") continue;
         if (!options.force && record.nextAttemptAt > this.now()) continue;
         const outcome = await this.attempt(record);
@@ -147,9 +149,9 @@ export class SubmissionCoordinator {
     });
   }
 
-  /** Explicit user action: ignore backoff and try queued work now. */
-  async retryNow(): Promise<void> {
-    await this.sync({ force: true });
+  /** Explicit user action: ignore backoff and try queued work now. Pass an id to retry one entry. */
+  async retryNow(clientSubmissionId?: string): Promise<void> {
+    await this.sync({ force: true, only: clientSubmissionId });
   }
 
   private async attempt(record: QueuedSubmission): Promise<SubmissionOutcome> {
@@ -170,6 +172,7 @@ export class SubmissionCoordinator {
         ...uploading,
         serverReadingId: response.reading_id,
         lastError: null,
+        lastErrorStatus: null,
         updatedAt: this.now(),
       };
       // Keep the server reading id on record until the queue row is cleared.
@@ -205,6 +208,7 @@ export class SubmissionCoordinator {
               ? failedAt + MAX_BACKOFF_MS
               : failedAt,
         lastError: message,
+        lastErrorStatus: error instanceof ApiError ? error.status : null,
       };
       await this.deps.queue.put(updated);
       this.notify();

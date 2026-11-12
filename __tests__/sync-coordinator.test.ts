@@ -62,6 +62,7 @@ const queuedRecord = (overrides: Partial<QueuedSubmission> = {}): QueuedSubmissi
   updatedAt: 1_000,
   nextAttemptAt: 1_000,
   lastError: null,
+  lastErrorStatus: null,
   serverReadingId: null,
   ...overrides,
 });

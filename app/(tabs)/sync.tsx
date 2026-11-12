@@ -1,35 +1,69 @@
 import { ScrollView, View } from "react-native";
+import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
-import { SYNC_STATUS_LABEL } from "@/lib/sync/queue";
+import { SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
-// Compact queue summary; the full Sync presentation (filters, detail) is issue 09.
-export default function Sync() {
-  const { records, retryNow } = useSubmissionSync();
-  const waiting = records.filter(
-    (record) => record.status === "queued" || record.status === "uploading"
-  ).length;
+/** Field language for the last-attempt error, per queue state. */
+const ERROR_EXPLANATION: Partial<Record<QueuedSubmission["status"], string>> = {
+  conflict:
+    "The server already recorded a reading for this meter and period. Ask your supervisor to review it — retrying won't change it.",
+  needs_attention:
+    "The server rejected this reading before saving it. Check the details and record it again.",
+};
+
+const isRetryable = (record: QueuedSubmission) =>
+  record.status === "queued" || record.status === "uploading";
+
+/**
+ * The submission queue in field language: one card per reading with its plain
+ * state, errors explained first with HTTP codes as diagnostics only, Retry Now
+ * on retryable entries only, and an always-visible offline indicator.
+ */
+export function SyncScreen({
+  records,
+  submitted,
+  online,
+  onRetry,
+  onOpenHistory,
+}: {
+  records: QueuedSubmission[];
+  submitted: QueuedSubmission[];
+  online: boolean;
+  onRetry?: (clientSubmissionId: string) => void;
+  onOpenHistory?: () => void;
+}) {
+  const waiting = records.filter(isRetryable).length;
+  const conflicts = records.filter((record) => record.status === "conflict").length;
+
+  // The summary guides the field decision: destructive while a conflict blocks a reading.
+  const summary = conflicts
+    ? `${conflicts} reading${conflicts === 1 ? "" : "s"} ${
+        conflicts === 1 ? "needs" : "need"
+      } your attention before syncing.`
+    : waiting
+      ? `${waiting} reading${waiting === 1 ? "" : "s"} waiting to upload.`
+      : "All saved readings are on the server.";
 
   return (
     <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
       <Text variant="h1" className="text-left text-foreground">
         Sync
       </Text>
-      <Text accessibilityRole="status" className="text-sm text-muted">
-        {waiting === 0
-          ? records.length === 0
-            ? "All saved readings are on the server."
-            : "No readings are retrying. Review the items below."
-          : `${waiting} reading${waiting === 1 ? "" : "s"} waiting to upload.`}
-      </Text>
-      {waiting > 0 ? (
-        <Button accessibilityLabel="Retry now" onPress={() => void retryNow()}>
-          <Text>Retry now</Text>
-        </Button>
-      ) : null}
+      <View className="gap-1">
+        <Text accessibilityRole={online ? "status" : "alert"} className="text-sm font-medium text-foreground">
+          {online ? "Online" : "Offline"}
+        </Text>
+        <Text
+          accessibilityRole={conflicts ? "alert" : "status"}
+          className={`text-sm ${conflicts ? "text-destructive" : "text-muted"}`}
+        >
+          {summary}
+        </Text>
+      </View>
 
-      {records.length === 0 ? (
+      {records.length === 0 && submitted.length === 0 ? (
         <View className="items-center gap-2 py-8">
           <Text className="text-center text-foreground">Nothing waiting to sync.</Text>
           <Text className="text-center text-sm text-muted">
@@ -38,6 +72,28 @@ export default function Sync() {
         </View>
       ) : (
         <View className="gap-2">
+          {submitted.map((record) => (
+            <View
+              key={record.clientSubmissionId}
+              className="gap-1 rounded-md border border-border bg-card p-3"
+            >
+              <Text className="font-semibold text-foreground">
+                {record.payload.account_number} {"\u00B7"} Submitted
+              </Text>
+              <Text className="text-sm text-muted">
+                Period {record.payload.billing_period} {"\u00B7"} Saved on the server
+              </Text>
+              {record.payload.image_uri ? (
+                <Text className="text-sm text-muted">Meter photo attached</Text>
+              ) : null}
+            </View>
+          ))}
+          {submitted.length > 0 && onOpenHistory ? (
+            <Button accessibilityLabel="View submitted readings in History" onPress={onOpenHistory}>
+              <Text>View in History</Text>
+            </Button>
+          ) : null}
+
           {records.map((record) => (
             <View
               key={record.clientSubmissionId}
@@ -49,26 +105,62 @@ export default function Sync() {
               <Text className="text-sm text-muted">
                 Period {record.payload.billing_period} {"\u00B7"} Attempts {record.attempts}
               </Text>
+              {record.payload.image_uri ? (
+                <Text className="text-sm text-muted">Meter photo attached</Text>
+              ) : null}
+              {isRetryable(record) && record.payload.image_uri ? (
+                <Text className="text-sm text-muted">
+                  Retrying keeps your saved photo until the server accepts the reading.
+                </Text>
+              ) : null}
               {record.lastError ? (
-                <Text className="text-sm text-muted">Last error: {record.lastError}</Text>
+                <View className="gap-0.5">
+                  {ERROR_EXPLANATION[record.status] ? (
+                    <Text className="text-sm text-foreground">
+                      {ERROR_EXPLANATION[record.status]}
+                    </Text>
+                  ) : null}
+                  <Text className="text-sm text-muted">
+                    Diagnostics
+                    {record.lastErrorStatus ? ` \u00B7 HTTP ${record.lastErrorStatus}` : ""}:{" "}
+                    {record.lastError}
+                  </Text>
+                </View>
               ) : null}
               {record.status === "conflict" ? (
-                <Text className="text-sm text-foreground">
-                  Not retried automatically. Review this reading before trying again.
+                <Text className="text-sm text-muted">
+                  No retry or overwrite. This entry stays until it is resolved.
                 </Text>
               ) : null}
-              {record.status === "needs_attention" ? (
-                <Text className="text-sm text-foreground">
-                  Needs correction before it can be sent.
-                </Text>
+              {isRetryable(record) && onRetry ? (
+                <Button
+                  accessibilityLabel={`Retry now ${record.payload.account_number}`}
+                  variant="outline"
+                  className="self-start"
+                  onPress={() => onRetry(record.clientSubmissionId)}
+                >
+                  <Text>Retry now</Text>
+                </Button>
               ) : null}
-              <Text className="text-sm text-muted">
-                Submission ID {record.clientSubmissionId}
-              </Text>
             </View>
           ))}
         </View>
       )}
     </ScrollView>
+  );
+}
+
+export default function Sync() {
+  const { records, submitted, online, retryNow } = useSubmissionSync();
+  const router = useRouter();
+
+  return (
+    <SyncScreen
+      records={records}
+      submitted={submitted}
+      online={online}
+      onRetry={(clientSubmissionId) => void retryNow(clientSubmissionId)}
+      onOpenHistory={() => router.navigate("/history")}
+    />
   );
 }

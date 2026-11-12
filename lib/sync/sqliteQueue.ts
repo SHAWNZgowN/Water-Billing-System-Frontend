@@ -12,6 +12,7 @@ type Row = {
   updated_at: number;
   next_attempt_at: number;
   last_error: string | null;
+  last_error_status: number | null;
   server_reading_id: number | null;
 };
 
@@ -33,9 +34,14 @@ function open() {
             updated_at INTEGER NOT NULL,
             next_attempt_at INTEGER NOT NULL,
             last_error TEXT,
+            last_error_status INTEGER,
             server_reading_id INTEGER
           );
         `);
+        // Existing installs predate the diagnostics column; add it once, ignore the duplicate error.
+        await db
+          .execAsync(`ALTER TABLE submission_queue ADD COLUMN last_error_status INTEGER`)
+          .catch(() => {});
         return db;
       })
       .catch((error) => {
@@ -56,6 +62,7 @@ function toRecord(row: Row): QueuedSubmission {
     updatedAt: row.updated_at,
     nextAttemptAt: row.next_attempt_at,
     lastError: row.last_error,
+    lastErrorStatus: row.last_error_status,
     serverReadingId: row.server_reading_id,
   };
 }
@@ -75,8 +82,8 @@ export const sqliteSubmissionQueue: SubmissionQueue = {
     await db.runAsync(
       `INSERT INTO submission_queue (
         client_submission_id, payload, status, attempts, created_at, updated_at,
-        next_attempt_at, last_error, server_reading_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        next_attempt_at, last_error, last_error_status, server_reading_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(client_submission_id) DO UPDATE SET
         payload = excluded.payload,
         status = excluded.status,
@@ -84,6 +91,7 @@ export const sqliteSubmissionQueue: SubmissionQueue = {
         updated_at = excluded.updated_at,
         next_attempt_at = excluded.next_attempt_at,
         last_error = excluded.last_error,
+        last_error_status = excluded.last_error_status,
         server_reading_id = excluded.server_reading_id`,
       [
         record.clientSubmissionId,
@@ -94,6 +102,7 @@ export const sqliteSubmissionQueue: SubmissionQueue = {
         record.updatedAt,
         record.nextAttemptAt,
         record.lastError,
+        record.lastErrorStatus,
         record.serverReadingId,
       ]
     );
