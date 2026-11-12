@@ -24,6 +24,8 @@ export type QueuedSubmission = {
   updatedAt: number;
   nextAttemptAt: number;
   lastError: string | null;
+  /** HTTP status of the last failed attempt; diagnostics only, never shown first. */
+  lastErrorStatus: number | null;
   serverReadingId: number | null;
 };
 

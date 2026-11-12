@@ -173,6 +173,7 @@ const queuedRecord = (overrides: Partial<QueuedSubmission> = {}): QueuedSubmissi
   updatedAt: 1700000000000,
   nextAttemptAt: 1700000001000,
   lastError: "Network request failed",
+  lastErrorStatus: null,
   serverReadingId: null,
   ...overrides,
 });

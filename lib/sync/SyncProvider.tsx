@@ -12,10 +12,14 @@ import { sqliteSubmissionQueue } from "@/lib/sync/sqliteQueue";
 type SubmissionSyncValue = {
   /** Durable queue currently on this device, oldest first. */
   records: QueuedSubmission[];
+  /** Confirmations received this session, newest first; the queue row is already cleared. */
+  submitted: QueuedSubmission[];
+  /** Device connectivity, so screens can show an always-visible offline indicator. */
+  online: boolean;
   /** Increments after a confirmed submission so screens can refresh server data. */
   revision: number;
   save(payload: ReadingSubmission): Promise<SubmissionOutcome>;
-  retryNow(): Promise<void>;
+  retryNow(clientSubmissionId?: string): Promise<void>;
 };
 
 const SubmissionSyncContext = createContext<SubmissionSyncValue | null>(null);
@@ -27,6 +31,8 @@ const SubmissionSyncContext = createContext<SubmissionSyncValue | null>(null);
 export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
   const { status } = useAuth();
   const [records, setRecords] = useState<QueuedSubmission[]>([]);
+  const [submitted, setSubmitted] = useState<QueuedSubmission[]>([]);
+  const [online, setOnline] = useState(true);
   const [revision, setRevision] = useState(0);
 
   const coordinator = useMemo(
@@ -37,7 +43,10 @@ export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
         // The queued photo outlives every retry; delete it only on success.
         deleteImage: (payload) =>
           payload.image_uri ? durablePhotoStore.remove(payload.image_uri) : undefined,
-        onSubmitted: () => setRevision((value) => value + 1),
+        onSubmitted: (response, record) => {
+          setRevision((value) => value + 1);
+          setSubmitted((previous) => [record, ...previous].slice(0, 20));
+        },
       }),
     []
   );
@@ -59,6 +68,23 @@ export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
       unsubscribe();
     };
   }, [coordinator]);
+
+  // Connectivity is display state only; the server response stays authoritative.
+  useEffect(() => {
+    let active = true;
+    NetInfo.fetch()
+      .then((state) => {
+        if (active) setOnline(state.isConnected === true);
+      })
+      .catch(() => {});
+    const unsubscribeNetInfo = NetInfo.addEventListener((state) => {
+      setOnline(state.isConnected === true);
+    });
+    return () => {
+      active = false;
+      unsubscribeNetInfo();
+    };
+  }, []);
 
   useEffect(() => {
     if (status !== "signed-in") return;
@@ -82,11 +108,13 @@ export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
   const value = useMemo<SubmissionSyncValue>(
     () => ({
       records,
+      submitted,
+      online,
       revision,
       save: (payload) => coordinator.save(payload),
-      retryNow: () => coordinator.retryNow(),
+      retryNow: (clientSubmissionId) => coordinator.retryNow(clientSubmissionId),
     }),
-    [coordinator, records, revision]
+    [coordinator, records, submitted, online, revision]
   );
 
   return (
