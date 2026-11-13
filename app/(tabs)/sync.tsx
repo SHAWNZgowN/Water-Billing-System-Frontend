@@ -2,6 +2,7 @@ import { ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
+import { StatusTransition } from "@/components/motion";
 import { SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
@@ -55,12 +56,14 @@ export function SyncScreen({
         <Text accessibilityRole={online ? "status" : "alert"} className="text-sm font-medium text-foreground">
           {online ? "Online" : "Offline"}
         </Text>
-        <Text
-          accessibilityRole={conflicts ? "alert" : "status"}
-          className={`text-sm ${conflicts ? "text-destructive" : "text-muted"}`}
-        >
-          {summary}
-        </Text>
+        <StatusTransition value={summary}>
+          <Text
+            accessibilityRole={conflicts ? "alert" : "status"}
+            className={`text-sm ${conflicts ? "text-destructive" : "text-muted"}`}
+          >
+            {summary}
+          </Text>
+        </StatusTransition>
       </View>
 
       {records.length === 0 && submitted.length === 0 ? (
@@ -99,9 +102,11 @@ export function SyncScreen({
               key={record.clientSubmissionId}
               className="gap-1 rounded-md border border-border bg-card p-3"
             >
-              <Text className="font-semibold text-foreground">
-                {record.payload.account_number} {"\u00B7"} {SYNC_STATUS_LABEL[record.status]}
-              </Text>
+              <StatusTransition value={record.status}>
+                <Text className="font-semibold text-foreground">
+                  {record.payload.account_number} {"\u00B7"} {SYNC_STATUS_LABEL[record.status]}
+                </Text>
+              </StatusTransition>
               <Text className="text-sm text-muted">
                 Period {record.payload.billing_period} {"\u00B7"} Attempts {record.attempts}
               </Text>
