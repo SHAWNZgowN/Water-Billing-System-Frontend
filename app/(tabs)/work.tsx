@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { ActivityIndicator, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
+import { PressScale, Stagger, StatusTransition } from "@/components/motion";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
@@ -36,6 +37,13 @@ export function WorkScreen({
 }) {
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<number | null>(null);
+  // The stagger container is keyed by the list identity: it plays on first
+  // entry and on a genuinely new list, while a background refresh that returns
+  // the same list keeps the container mounted and never replays.
+  const listSignature =
+    result.status === "ready"
+      ? result.assignments.map((item) => `${item.assignment_id}:${item.billing_period}`).join("|")
+      : "";
   const selectedAssignment =
     result.assignments.find((item) => item.assignment_id === selectedAssignmentId) ?? null;
   const selectedStop =
@@ -104,25 +112,27 @@ export function WorkScreen({
         </View>
       ) : (
         <View className="gap-2">
-          {result.assignments.map((assignment) => (
-            <Pressable
-              key={assignment.assignment_id}
-              accessibilityLabel={`Assignment ${assignment.route_name} ${assignment.route_code} ${assignment.billing_period}`}
-              accessibilityRole="button"
-              onPress={() => setSelectedAssignmentId(assignment.assignment_id)}
-              className="gap-1 rounded-md border border-border bg-card p-3 active:bg-accent"
-            >
-              <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
-              <Text className="text-sm text-muted">
-                {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
-                {assignment.status}
-              </Text>
-              <Text className="text-sm text-foreground">
-                Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops}{" "}
-                {"\u00B7"} Remaining {assignment.remaining_stops}
-              </Text>
-            </Pressable>
-          ))}
+          <Stagger key={listSignature}>
+            {result.assignments.map((assignment) => (
+              <PressScale
+                key={assignment.assignment_id}
+                accessibilityLabel={`Assignment ${assignment.route_name} ${assignment.route_code} ${assignment.billing_period}`}
+                accessibilityRole="button"
+                onPress={() => setSelectedAssignmentId(assignment.assignment_id)}
+                className="gap-1 rounded-md border border-border bg-card p-3 active:bg-accent"
+              >
+                <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
+                <Text className="text-sm text-muted">
+                  {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
+                  {assignment.status}
+                </Text>
+                <Text className="text-sm text-foreground">
+                  Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops}{" "}
+                  {"\u00B7"} Remaining {assignment.remaining_stops}
+                </Text>
+              </PressScale>
+            ))}
+          </Stagger>
         </View>
       )}
 
@@ -163,7 +173,7 @@ function StopList({
         Remaining {assignment.remaining_stops}
       </Text>
       {assignment.stops.map((stop) => (
-        <Pressable
+        <PressScale
           key={stop.route_stop_id}
           accessibilityLabel={`Stop ${stop.sequence}: ${stop.account_number} ${stop.customer_name}`}
           accessibilityRole="button"
@@ -174,7 +184,7 @@ function StopList({
             stop={stop}
             queued={queuedForStop(queued, stop.account_number, assignment.billing_period)}
           />
-        </Pressable>
+        </PressScale>
       ))}
     </View>
   );
@@ -198,9 +208,11 @@ function StopSummary({ stop, queued }: { stop: WorklistStop; queued: QueuedSubmi
         {stop.is_writable ? "" : " \u00B7 Not writable"}
       </Text>
       {queued ? (
-        <Text className="text-sm font-medium text-foreground">
-          Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
-        </Text>
+        <StatusTransition value={queued.status}>
+          <Text className="text-sm font-medium text-foreground">
+            Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
+          </Text>
+        </StatusTransition>
       ) : null}
     </>
   );
@@ -259,9 +271,11 @@ function StopDetail({
       ) : null}
       {queued ? (
         <View className="gap-1 rounded-md border border-border bg-card p-3">
-          <Text className="text-sm font-medium text-foreground">
-            Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
-          </Text>
+          <StatusTransition value={queued.status}>
+            <Text className="text-sm font-medium text-foreground">
+              Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
+            </Text>
+          </StatusTransition>
           <Text className="text-sm text-muted">Attempts: {queued.attempts}</Text>
           {queued.lastError ? (
             <Text className="text-sm text-muted">Last error: {queued.lastError}</Text>

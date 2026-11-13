@@ -3,6 +3,7 @@ import { Image, Pressable, ScrollView, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
+import { FadeIn, FadeOut, SlideIn } from "@/components/motion";
 import type {
   MeterCondition,
   ReadingSubmission,
@@ -160,20 +161,24 @@ export function CaptureScreen({
   if (cameraOpen) {
     return (
       <View className="flex-1 bg-black">
-        <CameraView ref={cameraRef} style={{ flex: 1 }} facing="back" />
-        <View className="flex-row justify-center gap-3 p-4">
-          <Button
-            accessibilityLabel="Cancel photo"
-            variant="outline"
-            disabled={photoBusy}
-            onPress={() => setCameraOpen(false)}
-          >
-            <Text>Cancel</Text>
-          </Button>
-          <Button accessibilityLabel="Take photo" disabled={photoBusy} onPress={takePhoto}>
-            <Text>{photoBusy ? "Saving\u2026" : "Take photo"}</Text>
-          </Button>
-        </View>
+        <FadeOut duration="fast" style={{ flex: 1 }}>
+          <SlideIn style={{ flex: 1 }}>
+            <CameraView ref={cameraRef} style={{ flex: 1 }} facing="back" />
+            <View className="flex-row justify-center gap-3 p-4">
+              <Button
+                accessibilityLabel="Cancel photo"
+                variant="outline"
+                disabled={photoBusy}
+                onPress={() => setCameraOpen(false)}
+              >
+                <Text>Cancel</Text>
+              </Button>
+              <Button accessibilityLabel="Take photo" disabled={photoBusy} onPress={takePhoto}>
+                <Text>{photoBusy ? "Saving\u2026" : "Take photo"}</Text>
+              </Button>
+            </View>
+          </SlideIn>
+        </FadeOut>
       </View>
     );
   }
@@ -181,44 +186,46 @@ export function CaptureScreen({
   if (result) {
     return (
       <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
-        <Text variant="h2" className="text-foreground">
-          Reading submitted
-        </Text>
-        <Text accessibilityRole="status" className="text-base text-foreground">
-          #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}
-        </Text>
-        <Text className="text-base text-foreground">
-          Review status: {REVIEW_LABEL[result.status]}
-        </Text>
-        <Text className="text-base text-foreground">
-          This reading is now in the supervisor review workflow.
-        </Text>
-        <View className="gap-1 rounded-md border border-border bg-card p-3">
-          <Text className="text-sm text-muted">
-            Period {result.billing_period} {"\u00B7"} Reading date {result.reading_date}
+        <FadeIn style={{ gap: 12 }}>
+          <Text variant="h2" className="text-foreground">
+            Reading submitted
+          </Text>
+          <Text accessibilityRole="status" className="text-base text-foreground">
+            #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}
           </Text>
           <Text className="text-base text-foreground">
-            Previous reading: {result.previous_reading}
+            Review status: {REVIEW_LABEL[result.status]}
           </Text>
           <Text className="text-base text-foreground">
-            Current reading: {result.current_reading}
+            This reading is now in the supervisor review workflow.
           </Text>
-          <Text className="text-base text-foreground">Consumption: {result.consumption}</Text>
-          {result.is_abnormal ? (
-            <Text className="text-sm font-medium text-foreground">
-              The server flagged this consumption as abnormal for review.
+          <View className="gap-1 rounded-md border border-border bg-card p-3">
+            <Text className="text-sm text-muted">
+              Period {result.billing_period} {"\u00B7"} Reading date {result.reading_date}
             </Text>
-          ) : null}
-          {result.estimated_amount != null ? (
             <Text className="text-base text-foreground">
-              Estimated amount: {result.estimated_amount} (preview, not a bill)
+              Previous reading: {result.previous_reading}
             </Text>
-          ) : null}
-          <Text className="text-sm text-muted">Reading ID {result.reading_id}</Text>
-        </View>
-        <Button accessibilityLabel="Back to stops" onPress={onDone}>
-          <Text>Back to stops</Text>
-        </Button>
+            <Text className="text-base text-foreground">
+              Current reading: {result.current_reading}
+            </Text>
+            <Text className="text-base text-foreground">Consumption: {result.consumption}</Text>
+            {result.is_abnormal ? (
+              <Text className="text-sm font-medium text-foreground">
+                The server flagged this consumption as abnormal for review.
+              </Text>
+            ) : null}
+            {result.estimated_amount != null ? (
+              <Text className="text-base text-foreground">
+                Estimated amount: {result.estimated_amount} (preview, not a bill)
+              </Text>
+            ) : null}
+            <Text className="text-sm text-muted">Reading ID {result.reading_id}</Text>
+          </View>
+          <Button accessibilityLabel="Back to stops" onPress={onDone}>
+            <Text>Back to stops</Text>
+          </Button>
+        </FadeIn>
       </ScrollView>
     );
   }
@@ -226,17 +233,19 @@ export function CaptureScreen({
   if (conflict) {
     return (
       <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
-        <Text variant="h2" className="text-foreground">
-          Reading conflict
-        </Text>
-        <Text accessibilityRole="alert" className="text-base text-foreground">
-          This reading conflicts with an earlier submission. It is kept on this device and will
-          not be retried automatically. Review it in the Sync tab before trying again.
-        </Text>
-        <QueuedSummary stop={stop} record={conflict} />
-        <Button accessibilityLabel="Back to stops" onPress={onDone}>
-          <Text>Back to stops</Text>
-        </Button>
+        <FadeIn style={{ gap: 12 }}>
+          <Text variant="h2" className="text-foreground">
+            Reading conflict
+          </Text>
+          <Text accessibilityRole="alert" className="text-base text-foreground">
+            This reading conflicts with an earlier submission. It is kept on this device and will
+            not be retried automatically. Review it in the Sync tab before trying again.
+          </Text>
+          <QueuedSummary stop={stop} record={conflict} />
+          <Button accessibilityLabel="Back to stops" onPress={onDone}>
+            <Text>Back to stops</Text>
+          </Button>
+        </FadeIn>
       </ScrollView>
     );
   }
@@ -244,17 +253,19 @@ export function CaptureScreen({
   if (queued) {
     return (
       <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
-        <Text variant="h2" className="text-foreground">
-          Saved for sync
-        </Text>
-        <Text accessibilityRole="status" className="text-base text-foreground">
-          This reading is saved on this device. It will upload automatically when the server is
-          reachable.
-        </Text>
-        <QueuedSummary stop={stop} record={queued} />
-        <Button accessibilityLabel="Back to stops" onPress={onDone}>
-          <Text>Back to stops</Text>
-        </Button>
+        <FadeIn style={{ gap: 12 }}>
+          <Text variant="h2" className="text-foreground">
+            Saved for sync
+          </Text>
+          <Text accessibilityRole="status" className="text-base text-foreground">
+            This reading is saved on this device. It will upload automatically when the server is
+            reachable.
+          </Text>
+          <QueuedSummary stop={stop} record={queued} />
+          <Button accessibilityLabel="Back to stops" onPress={onDone}>
+            <Text>Back to stops</Text>
+          </Button>
+        </FadeIn>
       </ScrollView>
     );
   }

@@ -38,7 +38,8 @@ export function useWorklist(
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    setStatus("loading");
+    // The current list stays visible during a background refresh; "loading"
+    // is reserved for the first load so refreshes never blank the screen.
     setNonce((value) => value + 1);
   }, []);
 

@@ -155,6 +155,24 @@ describe("useWorklist through the seam", () => {
     expect(entry.stops[1].reading_state).toBe("not_started");
   });
 
+  it("keeps the current list visible during a background refresh", async () => {
+    const cache = new InMemoryCache();
+    const client = makeClient(assignmentResponse(representative));
+    await client.signIn({ username: "reader", password: "secret" });
+    const hook = await renderHook(() => useWorklist(client, cache));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+
+    hook.result.current.refresh();
+    // No spinner replay: refreshes keep the list mounted for the entrance
+    // stagger contract (first entry / genuinely new list only).
+    expect(hook.result.current.status).toBe("ready");
+    expect(hook.result.current.assignments).toEqual(representative);
+
+    await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+    expect(hook.result.current.assignments).toEqual(representative);
+  });
+
   it("serves the cached worklist with a stale marker when offline", async () => {
     const cache = new InMemoryCache();
     cache.value = { assignments: representative, fetchedAt: 1700000000000 };
