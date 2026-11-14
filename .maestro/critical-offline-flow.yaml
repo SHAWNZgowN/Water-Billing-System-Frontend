@@ -1,0 +1,46 @@
+appId: ${APP_ID}
+
+env:
+  E2E_USERNAME: mobile_e2e
+  E2E_PASSWORD: "mobile-e2e-2026!"
+
+---
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+- tapOn: "Username"
+- inputText: ${E2E_USERNAME}
+- tapOn: "Password"
+- inputText: ${E2E_PASSWORD}
+- tapOn: "Sign in"
+- assertVisible: "Work"
+- assertVisible: "Mobile E2E Route"
+- tapOn: "Assignment Mobile E2E Route E2E-ANDROID 2026-11"
+- tapOn: "Stop 1: E2E-MOBILE-0001"
+- tapOn: "Record reading"
+- tapOn: "Current reading"
+- inputText: "123.456"
+- tapOn: "Remarks"
+- inputText: "Maestro offline restart"
+- setAirplaneMode: enabled
+- tapOn: "Save reading"
+- assertVisible: "Saved for sync"
+- assertVisible: "Waiting to sync"
+- killApp
+- launchApp
+- assertVisible: "Username"
+- setAirplaneMode: disabled
+- tapOn: "Username"
+- inputText: ${E2E_USERNAME}
+- tapOn: "Password"
+- inputText: ${E2E_PASSWORD}
+- tapOn: "Sign in"
+- tapOn: "History"
+- extendedWaitUntil:
+    visible: "E2E-MOBILE-0001"
+    timeout: 30000
+- tapOn: "E2E-MOBILE-0001"
+- assertVisible: "Review status: Pending"
+- assertVisible: "Current reading: 123.456"
+- assertVisible: "Remarks: Maestro offline restart"
