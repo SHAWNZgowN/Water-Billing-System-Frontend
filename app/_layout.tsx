@@ -1,5 +1,6 @@
 import "../global.css";
 import { ActivityIndicator, View } from "react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { router, Stack, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useColorScheme } from "nativewind";
@@ -8,13 +9,21 @@ import { useEffect } from "react";
 import { AuthProvider, useAuth } from "@/lib/auth/AuthProvider";
 import { SubmissionSyncProvider } from "@/lib/sync/SyncProvider";
 
+// Single-attempt queries: ApiClient already replays once on token refresh;
+// user-facing retries go through the hooks' refresh().
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
+
 export default function RootLayout() {
   return (
-    <AuthProvider>
-      <SubmissionSyncProvider>
-        <RootNavigator />
-      </SubmissionSyncProvider>
-    </AuthProvider>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <SubmissionSyncProvider>
+          <RootNavigator />
+        </SubmissionSyncProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

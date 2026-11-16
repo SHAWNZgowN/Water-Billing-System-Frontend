@@ -1,4 +1,5 @@
 import { act, fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { ApiClient, ApiError } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
@@ -41,6 +42,14 @@ const makeClient = (fetcher: typeof fetch) =>
   new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher);
 
 const IMAGE_URI = "data:image/jpeg;base64,/9j/4A==";
+
+// Fresh client per render so tests share no query cache.
+const wrapper = ({ children }: { children: React.ReactNode }) => {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  );
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
 
 describe("authenticated reading image through the boundary", () => {
   it("fetches the image bytes from the permission-checked endpoint with the Bearer token", async () => {
@@ -111,7 +120,7 @@ describe("useReadingImage", () => {
 
   it("loads the authenticated image", async () => {
     const client = clientFor(jest.fn(async () => IMAGE_URI));
-    const hook = await renderHook(() => useReadingImage(555, client));
+    const hook = await renderHook(() => useReadingImage(555, client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(hook.result.current.uri).toBe(IMAGE_URI);
@@ -122,7 +131,7 @@ describe("useReadingImage", () => {
     const client = clientFor(
       jest.fn(async () => Promise.reject(new ApiError("Forbidden.", 403)))
     );
-    const hook = await renderHook(() => useReadingImage(555, client));
+    const hook = await renderHook(() => useReadingImage(555, client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
     expect(hook.result.current.denied).toBe(true);
@@ -134,7 +143,7 @@ describe("useReadingImage", () => {
     const client = clientFor(
       jest.fn(async () => Promise.reject(new ApiError("Not found.", 404)))
     );
-    const hook = await renderHook(() => useReadingImage(555, client));
+    const hook = await renderHook(() => useReadingImage(555, client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
     expect(hook.result.current.error).toMatch(/isn't available/);
@@ -147,7 +156,7 @@ describe("useReadingImage", () => {
       .mockRejectedValueOnce(new TypeError("Network request failed"))
       .mockResolvedValueOnce(IMAGE_URI);
     const client = clientFor(loading);
-    const hook = await renderHook(() => useReadingImage(555, client));
+    const hook = await renderHook(() => useReadingImage(555, client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
     expect(hook.result.current.canRetry).toBe(true);
@@ -213,7 +222,7 @@ function HistoryWithViewer({ client }: { client: Pick<ApiClient, "readingImage">
 describe("Image viewer screen", () => {
   it("opens full-screen from a history entry and closes back to the detail", async () => {
     const readingImage = jest.fn(async () => IMAGE_URI);
-    const screen = await render(<HistoryWithViewer client={{ readingImage }} />);
+    const screen = await render(<HistoryWithViewer client={{ readingImage }} />, { wrapper });
 
     await fireEvent.press(screen.getByLabelText("Reading ACC-2026-002 2026-01 2026-01-15"));
     await fireEvent.press(screen.getByLabelText("View meter photo"));

@@ -1,10 +1,20 @@
 import { fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { ApiClient } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
 import type { CachedWorklist } from "@/lib/worklist/cache";
 import { WorkScreen } from "@/app/(tabs)/work";
+
+// Fresh client per render so tests share no query cache.
+const wrapper = ({ children }: { children: React.ReactNode }) => {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  );
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
 
 class FakeTokenStore implements TokenStore {
   refreshToken: string | null = null;
@@ -130,7 +140,7 @@ describe("useWorklist through the seam", () => {
     const cache = new InMemoryCache();
     const client = makeClient(assignmentResponse([]));
     await client.signIn({ username: "reader", password: "secret" });
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(hook.result.current.assignments).toEqual([]);
@@ -143,7 +153,7 @@ describe("useWorklist through the seam", () => {
     const cache = new InMemoryCache();
     const client = makeClient(assignmentResponse(representative));
     await client.signIn({ username: "reader", password: "secret" });
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     const [entry] = hook.result.current.assignments;
@@ -159,7 +169,7 @@ describe("useWorklist through the seam", () => {
     const cache = new InMemoryCache();
     const client = makeClient(assignmentResponse(representative));
     await client.signIn({ username: "reader", password: "secret" });
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
 
@@ -186,7 +196,7 @@ describe("useWorklist through the seam", () => {
     await client.signIn({ username: "reader", password: "secret" });
     cache.value = { assignments: representative, fetchedAt: 1700000000000 };
 
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(hook.result.current.assignments).toEqual(representative);
@@ -205,7 +215,7 @@ describe("useWorklist through the seam", () => {
     };
     const client = makeClient(offlineFetch);
     await client.signIn({ username: "reader", password: "secret" });
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
     expect(hook.result.current.error).toMatch(/offline/i);
@@ -223,7 +233,7 @@ describe("useWorklist through the seam", () => {
     };
     const client = makeClient(failingFetch);
     await client.signIn({ username: "reader", password: "secret" });
-    const hook = await renderHook(() => useWorklist(client, cache));
+    const hook = await renderHook(() => useWorklist(client, cache), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
     expect(hook.result.current.stale).toBe(false);

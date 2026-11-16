@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ApiError, apiClient, type ApiClient as ApiClientType } from "@/lib/api/client";
 import type { WorklistAssignment } from "@/lib/api/types";
 import { fileWorklistCache, type WorklistCache } from "@/lib/worklist/cache";
@@ -17,6 +17,14 @@ export type WorklistResult = {
   refresh(): void;
 };
 
+/** Query payload: the displayed list plus how it was obtained. */
+type WorklistData = {
+  assignments: WorklistAssignment[];
+  stale: boolean;
+  online: boolean;
+  fetchedAt: number;
+};
+
 const OFFLINE_MESSAGE = "You're offline. Saved work is shown when available.";
 const ERROR_MESSAGE = "Couldn't load your work. Check your connection and try again.";
 
@@ -29,65 +37,43 @@ export function useWorklist(
   client: ApiClientType = apiClient,
   cache: WorklistCache = fileWorklistCache
 ): WorklistResult {
-  const [nonce, setNonce] = useState(0);
-  const [status, setStatus] = useState<WorklistResult["status"]>("loading");
-  const [assignments, setAssignments] = useState<WorklistAssignment[]>([]);
-  const [stale, setStale] = useState(false);
-  const [online, setOnline] = useState(true);
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const refresh = useCallback(() => {
-    // The current list stays visible during a background refresh; "loading"
-    // is reserved for the first load so refreshes never blank the screen.
-    setNonce((value) => value + 1);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    client
-      .listWorklist()
-      .then(async (data) => {
-        if (!active) return;
-        const now = Date.now();
+  const query = useQuery({
+    queryKey: ["worklist"],
+    queryFn: async (): Promise<WorklistData> => {
+      try {
+        const assignments = await client.listWorklist();
+        const fetchedAt = Date.now();
         // Best-effort: a cache write failure must not fail a successful fetch.
-        await cache.save(data, now).catch(() => {});
-        if (!active) return;
-        setAssignments(data);
-        setFetchedAt(now);
-        setStale(false);
-        setOnline(true);
-        setError(null);
-        setStatus("ready");
-      })
-      .catch(async (cause) => {
-        if (!active) return;
+        await cache.save(assignments, fetchedAt).catch(() => {});
+        return { assignments, stale: false, online: true, fetchedAt };
+      } catch (cause) {
         // HTTP failures (auth, validation, server) surface as errors; only an
         // unreachable server falls back to the cached list.
-        if (cause instanceof ApiError) {
-          setOnline(true);
-          setError(ERROR_MESSAGE);
-          setStatus("error");
-          return;
+        if (!(cause instanceof ApiError)) {
+          const cached = await cache.load().catch(() => null);
+          if (cached) {
+            return {
+              assignments: cached.assignments,
+              stale: true,
+              online: false,
+              fetchedAt: cached.fetchedAt,
+            };
+          }
         }
-        setOnline(false);
-        const cached = await cache.load().catch(() => null);
-        if (!active) return;
-        if (cached) {
-          setAssignments(cached.assignments);
-          setFetchedAt(cached.fetchedAt);
-          setStale(true);
-          setError(null);
-          setStatus("ready");
-        } else {
-          setError(OFFLINE_MESSAGE);
-          setStatus("error");
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [cache, client, nonce]);
+        throw cause;
+      }
+    },
+  });
 
-  return { status, assignments, stale, online, fetchedAt, error, refresh };
+  const apiError = query.error instanceof ApiError;
+
+  return {
+    status: query.isPending ? "loading" : query.isError ? "error" : "ready",
+    assignments: query.data?.assignments ?? [],
+    stale: query.data?.stale ?? false,
+    online: query.data?.online ?? (query.isError ? apiError : true),
+    fetchedAt: query.data?.fetchedAt ?? null,
+    error: query.isError ? (apiError ? ERROR_MESSAGE : OFFLINE_MESSAGE) : null,
+    refresh: () => void query.refetch(),
+  };
 }

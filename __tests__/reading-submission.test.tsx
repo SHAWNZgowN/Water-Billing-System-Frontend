@@ -1,4 +1,6 @@
 import { fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { ApiClient, ApiError } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type {
@@ -68,6 +70,14 @@ const jsonResponse = (status: number, body: unknown) =>
     status,
     headers: { "Content-Type": "application/json" },
   });
+
+// Fresh client per render so tests share no query cache.
+const wrapper = ({ children }: { children: React.ReactNode }) => {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  );
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
 
 const makeClient = (fetcher: typeof fetch) =>
   new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher);
@@ -468,7 +478,7 @@ describe("Reading history", () => {
     const client = makeClient(fetcher);
     await client.signIn({ username: "reader", password: "secret" });
 
-    const hook = await renderHook(() => useReadingHistory(client));
+    const hook = await renderHook(() => useReadingHistory(client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(hook.result.current.readings).toEqual([entry()]);
@@ -482,7 +492,7 @@ describe("Reading history", () => {
     const client = makeClient(fetcher);
     await client.signIn({ username: "reader", password: "secret" });
 
-    const hook = await renderHook(() => useReadingHistory(client));
+    const hook = await renderHook(() => useReadingHistory(client), { wrapper });
 
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(hook.result.current.readings).toEqual([]);
