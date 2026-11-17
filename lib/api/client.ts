@@ -140,16 +140,21 @@ export class ApiClient {
     init: RequestInit,
     read: (response: Response) => Promise<T>
   ): Promise<T> {
-    if (!this.accessToken) throw new SessionExpiredError();
-
-    const firstResponse = await this.authorizedFetch(path, init, this.accessToken);
-    if (firstResponse.status !== 401) return read(firstResponse);
-
     try {
-      const access = await this.refreshAccess();
-      return await read(await this.authorizedFetch(path, init, access));
+      // After an offline relaunch the access token is still unset; the stored
+      // refresh token backs a refresh retry here once the network returns.
+      const access = this.accessToken ?? (await this.refreshAccess());
+      const firstResponse = await this.authorizedFetch(path, init, access);
+      if (firstResponse.status !== 401) return read(firstResponse);
+      return read(await this.authorizedFetch(path, init, await this.refreshAccess()));
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
+      if (
+        error instanceof ApiError &&
+        error.status === 401 &&
+        // A missing-token SessionExpiredError is not a server rejection; never
+        // wipe the store or fire the handler for it (e.g. after signOut).
+        !(error instanceof SessionExpiredError)
+      ) {
         await this.clearSession();
         this.onSessionExpired();
         throw new SessionExpiredError();

@@ -30,8 +30,10 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       })
       .catch(() => {
         if (active) {
-          setStatus("signed-out");
-          setMessage("Couldn't restore your session. Check your connection and sign in.");
+          // Offline relaunch: the stored refresh token is still valid, so stay
+          // signed in and let the sync coordinator retry the refresh later.
+          setStatus("signed-in");
+          setMessage("Working offline. Your queued readings will sync when you're back online.");
         }
       });
     return () => {

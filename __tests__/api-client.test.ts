@@ -112,4 +112,45 @@ describe("ApiClient", () => {
     expect(store.refreshToken).toBeNull();
     await expect(client.request("/work/")).rejects.toBeInstanceOf(SessionExpiredError);
   });
+
+  it("retries the refresh after an offline relaunch leaves no access token", async () => {
+    const store = new FakeTokenStore();
+    store.refreshToken = "refresh-1";
+    let refreshAttempts = 0;
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/token/refresh/")) {
+        refreshAttempts += 1;
+        if (refreshAttempts === 1) throw new TypeError("Network request failed");
+        return jsonResponse(200, { access: "access-2" });
+      }
+      return jsonResponse(200, { ok: true });
+    };
+    const client = new ApiClient("https://api.test/api/v1", store, fetcher);
+
+    // Offline relaunch: restore fails with a network error and keeps its tokens.
+    await expect(client.restoreSession()).rejects.toBeInstanceOf(TypeError);
+
+    await expect(client.request("/work/")).resolves.toEqual({ ok: true });
+    expect(store.refreshToken).toBe("refresh-1");
+    expect(refreshAttempts).toBe(2);
+  });
+
+  it("logs out when a restore-pending refresh is rejected by the server", async () => {
+    const store = new FakeTokenStore();
+    store.refreshToken = "expired-refresh";
+    const fetcher: typeof fetch = async (input) => {
+      if (String(input).endsWith("/token/refresh/")) {
+        return jsonResponse(401, { detail: "Token is expired" });
+      }
+      return jsonResponse(200, { ok: true });
+    };
+    const client = new ApiClient("https://api.test/api/v1", store, fetcher);
+    const onSessionExpired = jest.fn();
+    client.setSessionExpiredHandler(onSessionExpired);
+
+    await expect(client.request("/work/")).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(store.refreshToken).toBeNull();
+    expect(onSessionExpired).toHaveBeenCalledTimes(1);
+  });
 });
