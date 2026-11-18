@@ -37,15 +37,19 @@ export function SyncScreen({
 }) {
   const waiting = records.filter(isRetryable).length;
   const conflicts = records.filter((record) => record.status === "conflict").length;
+  const rejected = records.filter((record) => record.status === "needs_attention").length;
 
-  // The summary guides the field decision: destructive while a conflict blocks a reading.
+  // The summary guides the field decision: destructive while a conflict blocks a reading,
+  // alert (but not destructive) while the server rejected a reading.
   const summary = conflicts
     ? `${conflicts} reading${conflicts === 1 ? "" : "s"} ${
         conflicts === 1 ? "needs" : "need"
       } your attention before syncing.`
-    : waiting
-      ? `${waiting} reading${waiting === 1 ? "" : "s"} waiting to upload.`
-      : "All saved readings are on the server.";
+    : rejected
+      ? `${rejected} reading${rejected === 1 ? " was" : "s were"} rejected by the server. Check the details and record again.`
+      : waiting
+        ? `${waiting} reading${waiting === 1 ? "" : "s"} waiting to upload.`
+        : "All saved readings are on the server.";
 
   return (
     <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
@@ -58,7 +62,7 @@ export function SyncScreen({
         </Text>
         <StatusTransition value={summary}>
           <Text
-            accessibilityRole={conflicts ? "alert" : "status"}
+            accessibilityRole={conflicts || rejected ? "alert" : "status"}
             className={`text-sm ${conflicts ? "text-destructive" : "text-muted"}`}
           >
             {summary}

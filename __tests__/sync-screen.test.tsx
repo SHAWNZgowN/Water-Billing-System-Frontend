@@ -139,6 +139,23 @@ describe("Sync screen", () => {
     expect(summary.props.accessibilityRole).toBe("alert");
   });
 
+  it("counts a needs-attention entry in the summary instead of claiming all clear", async () => {
+    const { screen } = await renderSync({
+      records: [
+        record({
+          status: "needs_attention",
+          lastError: "Current reading must be greater than or equal to the previous reading.",
+          lastErrorStatus: 400,
+        }),
+      ],
+    });
+
+    const summary = screen.getByText(
+      "1 reading was rejected by the server. Check the details and record again."
+    );
+    expect(summary.props.accessibilityRole).toBe("alert");
+  });
+
   it("presents image-carrying entries with photo clarity and retry safety", async () => {
     const { screen } = await renderSync({
       records: [
