@@ -42,17 +42,20 @@ const PERMISSION_MESSAGE =
 export function CaptureScreen({
   stop,
   billingPeriod,
+  draft,
   sync,
   onDone,
 }: {
   stop: WorklistStop;
   billingPeriod: string;
+  /** A rejected draft to correct; its submission id is reused so a resave replaces it. */
+  draft?: ReadingSubmission;
   sync: SubmissionSaver;
   onDone?: () => void;
 }) {
-  const [reading, setReading] = useState("");
-  const [condition, setCondition] = useState<MeterCondition>("normal");
-  const [remarks, setRemarks] = useState("");
+  const [reading, setReading] = useState(draft?.current_reading ?? "");
+  const [condition, setCondition] = useState<MeterCondition>(draft?.meter_condition ?? "normal");
+  const [remarks, setRemarks] = useState(draft?.remarks ?? "");
   const [readingError, setReadingError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [message, setMessage] = useState<string | null>(null);
@@ -61,13 +64,14 @@ export function CaptureScreen({
   const [queued, setQueued] = useState<QueuedSubmission | null>(null);
   const [conflict, setConflict] = useState<QueuedSubmission | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoUri, setPhotoUri] = useState<string | null>(draft?.image_uri ?? null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const cameraRef = useRef<CameraView>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   // Stable for this capture session so a resave keeps the same submission identity.
-  const [submissionId] = useState(createClientSubmissionId);
-  const readingDate = observationDate();
+  const [submissionId] = useState(() => draft?.client_submission_id ?? createClientSubmissionId());
+  // A corrected draft keeps its original observation date; the UI cannot edit it.
+  const readingDate = draft?.reading_date ?? observationDate();
 
   const openCamera = async () => {
     const granted = cameraPermission?.granted ?? (await requestCameraPermission()).granted;
@@ -289,7 +293,7 @@ export function CaptureScreen({
   return (
     <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
       <Text variant="h2" className="text-foreground">
-        Record reading
+        {draft ? "Fix reading" : "Record reading"}
       </Text>
       <Text className="text-lg font-semibold text-foreground">
         #{stop.sequence} {stop.account_number} {"\u00B7"} {stop.customer_name}

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ApiClient } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import type { QueuedSubmission } from "@/lib/sync/queue";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
 import type { CachedWorklist } from "@/lib/worklist/cache";
 import { WorkScreen } from "@/app/(tabs)/work";
@@ -132,6 +133,29 @@ const readyResult = (overrides: Partial<WorklistResult> = {}): WorklistResult =>
   fetchedAt: 1700000000000,
   error: null,
   refresh: () => {},
+  ...overrides,
+});
+
+const failedDraft = (overrides: Partial<QueuedSubmission> = {}): QueuedSubmission => ({
+  clientSubmissionId: "c8a74e50-2d7c-48c9-bb2e-33671a5ff634",
+  payload: {
+    account_number: "ACC-2026-002",
+    meter_serial_number: "MTR-2026-002",
+    billing_period: "2026-01",
+    reading_date: "2026-01-15",
+    current_reading: "150.500",
+    meter_condition: "normal",
+    remarks: "",
+    client_submission_id: "c8a74e50-2d7c-48c9-bb2e-33671a5ff634",
+  },
+  status: "needs_attention",
+  attempts: 1,
+  createdAt: 1700000000000,
+  updatedAt: 1700000000000,
+  nextAttemptAt: 1700000000000,
+  lastError: "Reading already exists.",
+  lastErrorStatus: 400,
+  serverReadingId: null,
   ...overrides,
 });
 
@@ -295,6 +319,41 @@ describe("Work screen", () => {
     );
     expect(failing.getByText(/Couldn't load your work/)).toBeTruthy();
     expect(failing.getByLabelText("Try again")).toBeTruthy();
+  });
+
+  it("lets the reader reopen a needs-attention draft from its stop", async () => {
+    const onOpenCapture = jest.fn();
+    const draft = failedDraft();
+    const screen = await render(
+      <WorkScreen result={readyResult()} queued={[draft]} onOpenCapture={onOpenCapture} />
+    );
+
+    await fireEvent.press(screen.getByLabelText(/^Assignment /));
+    await fireEvent.press(screen.getByLabelText(/^Stop 2:/));
+    expect(screen.getByText(/Needs attention/)).toBeTruthy();
+    expect(screen.getByText(/The server rejected this reading/)).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText("Fix reading"));
+
+    expect(onOpenCapture).toHaveBeenCalledWith(
+      expect.objectContaining({ assignment_id: 42 }),
+      expect.objectContaining({ route_stop_id: 102 }),
+      draft.payload
+    );
+  });
+
+  it("hides capture while a draft is queued or in conflict", async () => {
+    for (const status of ["queued", "conflict"] as const) {
+      const screen = await render(
+        <WorkScreen result={readyResult()} queued={[failedDraft({ status })]} />
+      );
+      await fireEvent.press(screen.getByLabelText(/^Assignment /));
+      await fireEvent.press(screen.getByLabelText(/^Stop 2:/));
+
+      expect(screen.queryByLabelText("Record reading")).toBeNull();
+      expect(screen.queryByLabelText("Fix reading")).toBeNull();
+      await screen.unmount();
+    }
   });
 
   it("marks cached work as offline and stale", async () => {

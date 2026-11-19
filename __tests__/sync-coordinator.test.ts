@@ -257,6 +257,31 @@ describe("submission coordinator", () => {
     }
   });
 
+  it("replaces a needs-attention draft on resave and resubmits with the same id", async () => {
+    const submit = jest
+      .fn()
+      .mockRejectedValueOnce(new ApiError("Reading already exists.", 400))
+      .mockResolvedValueOnce(serverResponse({ current_reading: "151.000" }));
+    const queue = createMemoryQueue();
+    const coordinator = new SubmissionCoordinator({
+      queue,
+      submit,
+      now: () => 1_000,
+      schedule: () => 1,
+      cancelSchedule: () => {},
+    });
+
+    const rejected = await coordinator.save(submission());
+    expect(rejected.status).toBe("needs_attention");
+
+    const corrected = submission({ current_reading: "151.000" });
+    const resaved = await coordinator.save(corrected);
+
+    expect(resaved.status).toBe("submitted");
+    expect(submit).toHaveBeenLastCalledWith(corrected);
+    await expect(queue.list()).resolves.toEqual([]);
+  });
+
   it("leaves records queued on 401 and stops the batch for the auth path", async () => {
     const first = queuedRecord({ createdAt: 1_000 });
     const second = queuedRecord({

@@ -3,15 +3,20 @@ import { ScrollView } from "react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { CaptureScreen } from "@/components/readings/CaptureScreen";
-import type { WorklistStop } from "@/lib/api/types";
+import type { ReadingSubmission, WorklistStop } from "@/lib/api/types";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
 // Full-screen capture route outside the tab bar; the stop arrives as route state.
 export default function Capture() {
   const router = useRouter();
   const { save } = useSubmissionSync();
-  const params = useLocalSearchParams<{ stop?: string; billing_period?: string }>();
+  const params = useLocalSearchParams<{
+    stop?: string;
+    billing_period?: string;
+    draft?: string;
+  }>();
   const stop = parseStop(params.stop);
+  const draft = parseDraft(params.draft);
 
   if (!stop || !params.billing_period) {
     return (
@@ -30,6 +35,7 @@ export default function Capture() {
     <CaptureScreen
       stop={stop}
       billingPeriod={params.billing_period}
+      draft={draft ?? undefined}
       sync={{ save }}
       onDone={() => router.back()}
     />
@@ -41,6 +47,17 @@ function parseStop(raw: string | undefined): WorklistStop | null {
   try {
     const parsed = JSON.parse(raw) as WorklistStop;
     return typeof parsed?.route_stop_id === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A needs-attention draft arrives as JSON so capture can be reopened pre-filled. */
+function parseDraft(raw: string | undefined): ReadingSubmission | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as ReadingSubmission;
+    return parsed && typeof parsed.client_submission_id === "string" ? parsed : null;
   } catch {
     return null;
   }
