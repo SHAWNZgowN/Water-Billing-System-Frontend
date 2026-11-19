@@ -371,6 +371,41 @@ describe("Capture screen", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("reopens a rejected draft pre-filled and resaves under the same submission id", async () => {
+    const save = jest.fn(async (_payload: ReadingSubmission) =>
+      outcome({ status: "submitted", response: SUBMISSION_RESPONSE })
+    );
+    const draft: ReadingSubmission = {
+      ...SUBMISSION,
+      meter_condition: "leaking",
+      remarks: "Meter box is wet",
+      image_uri: "file://documents/meter-photos/uuid.jpg",
+    };
+    const screen = await render(
+      <CaptureScreen
+        stop={stop()}
+        billingPeriod="2026-01"
+        draft={draft}
+        sync={{ save }}
+      />
+    );
+
+    expect(screen.getByText("Fix reading")).toBeTruthy();
+    expect(screen.getByLabelText("Current reading").props.value).toBe("150.500");
+    expect(screen.getByLabelText("Remarks").props.value).toBe("Meter box is wet");
+    expect(screen.getByLabelText("Leaking").props.accessibilityState.checked).toBe(true);
+    expect(screen.getByLabelText("Meter photo preview")).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByLabelText("Current reading"), "151.000");
+    await fireEvent.press(screen.getByLabelText("Save reading"));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith({
+      ...draft,
+      current_reading: "151.000",
+    });
+  });
+
   it("shows a distinct permission message on 403", async () => {
     const save = jest.fn(async () =>
       outcome({

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { PressScale, Stagger, StatusTransition } from "@/components/motion";
 import { useAuth } from "@/lib/auth/AuthProvider";
-import type { WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import type { ReadingSubmission, WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
 import { SYNC_STATUS_LABEL, queuedForStop, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
@@ -32,7 +32,11 @@ export function WorkScreen({
   result: WorklistResult;
   queued?: QueuedSubmission[];
   onSignOut?: () => void;
-  onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
+  onOpenCapture?: (
+    assignment: WorklistAssignment,
+    stop: WorklistStop,
+    draft?: ReadingSubmission
+  ) => void;
   onOpenImage?: (readingId: number) => void;
 }) {
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<number | null>(null);
@@ -230,10 +234,16 @@ function StopDetail({
   stop: WorklistStop;
   queued: QueuedSubmission | null;
   onBack: () => void;
-  onOpenCapture?: (assignment: WorklistAssignment, stop: WorklistStop) => void;
+  onOpenCapture?: (
+    assignment: WorklistAssignment,
+    stop: WorklistStop,
+    draft?: ReadingSubmission
+  ) => void;
   onOpenImage?: (readingId: number) => void;
 }) {
   const readingId = stop.reading_id;
+  // A needs-attention draft is correctable: the reader reopens capture on it.
+  const needsAttention = queued?.status === "needs_attention";
 
   return (
     <View className="gap-2">
@@ -285,15 +295,19 @@ function StopDetail({
       ) : null}
       <Text className="text-sm text-muted">
         {stop.is_writable
-          ? "Ready to record."
+          ? needsAttention
+            ? "The server rejected this reading. Check the details and save a corrected reading."
+            : "Ready to record."
           : `Not writable for this period. ${stopLockReason(stop)}`}
       </Text>
-      {stop.is_writable && !queued ? (
+      {stop.is_writable && (!queued || needsAttention) ? (
         <Button
-          accessibilityLabel="Record reading"
-          onPress={() => onOpenCapture?.(assignment, stop)}
+          accessibilityLabel={needsAttention ? "Fix reading" : "Record reading"}
+          onPress={() =>
+            onOpenCapture?.(assignment, stop, needsAttention ? queued.payload : undefined)
+          }
         >
-          <Text>Record reading</Text>
+          <Text>{needsAttention ? "Fix reading" : "Record reading"}</Text>
         </Button>
       ) : null}
     </View>
@@ -333,10 +347,14 @@ export default function Work() {
       result={result}
       queued={records}
       onSignOut={signOut}
-      onOpenCapture={(assignment, stop) =>
+      onOpenCapture={(assignment, stop, draft) =>
         router.push({
           pathname: "/capture",
-          params: { stop: JSON.stringify(stop), billing_period: assignment.billing_period },
+          params: {
+            stop: JSON.stringify(stop),
+            billing_period: assignment.billing_period,
+            ...(draft ? { draft: JSON.stringify(draft) } : {}),
+          },
         })
       }
       onOpenImage={(readingId) =>
