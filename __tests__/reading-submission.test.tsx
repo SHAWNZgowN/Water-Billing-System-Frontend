@@ -24,6 +24,10 @@ import type { WorklistResult } from "@/lib/worklist/useWorklist";
 import type { SubmissionOutcome } from "@/lib/sync/coordinator";
 import type { QueuedSubmission } from "@/lib/sync/queue";
 
+jest.mock("expo-crypto", () => ({
+  randomUUID: () => require("crypto").randomUUID(),
+}));
+
 jest.mock("expo-camera", () => {
   const React = require("react");
   return {
