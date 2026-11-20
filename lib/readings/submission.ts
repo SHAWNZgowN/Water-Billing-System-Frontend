@@ -59,16 +59,6 @@ export function observationDate(now = new Date()): string {
 
 /** One stable UUID per capture session, reused if the reader retries. */
 export function createClientSubmissionId(): string {
-  const crypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  try {
-    // expo-crypto backs the UUID on device; the lazy require keeps tests off the native module.
-    const uuid = crypto?.randomUUID?.() ?? require("expo-crypto").randomUUID();
-    if (uuid) return uuid;
-  } catch {
-    // Native crypto unavailable; fall through to the local generator.
-  }
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
-    const random = Math.floor(Math.random() * 16);
-    return (char === "x" ? random : (random & 0x3) | 0x8).toString(16);
-  });
+  // Idempotency needs a real UUID; if crypto is unavailable, fail loudly.
+  return require("expo-crypto").randomUUID();
 }
