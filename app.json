@@ -5,16 +5,39 @@
     "version": "0.1.0",
     "scheme": "water-billing",
     "userInterfaceStyle": "automatic",
+    "icon": "./assets/images/icon.png",
     "platforms": [
       "ios",
       "android"
     ],
+    "ios": {
+      "bundleIdentifier": "com.corteswaterworks.mobile"
+    },
+    "android": {
+      "package": "com.corteswaterworks.mobile",
+      "permissions": [
+        "CAMERA"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "backgroundColor": "#E3F2FD"
+      }
+    },
     "plugins": [
       "expo-sqlite",
       [
         "expo-camera",
         {
           "cameraPermission": "The app uses the camera to attach a meter photo to a reading."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#E3F2FD"
         }
       ]
     ]
