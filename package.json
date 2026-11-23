@@ -11,8 +11,9 @@
     "test:ci": "jest --runInBand",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
+    "doctor": "npx --yes @react-native-reusables/cli@latest doctor",
     "e2e:android": "maestro test .maestro/critical-offline-flow.yaml",
-    "release-gate": "npm run typecheck && npm run lint && npm run test:ci && npm run e2e:android"
+    "release-gate": "npm run typecheck && npm run lint && npm run test:ci && npm run doctor && npm run e2e:android"
   },
   "dependencies": {
     "@react-native-community/netinfo": "12.0.1",

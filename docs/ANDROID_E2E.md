@@ -53,4 +53,4 @@ To run only the device flow:
 maestro test -e APP_ID=com.corteswaterworks.mobile .maestro/critical-offline-flow.yaml
 ```
 
-The release gate runs type checking, lint, the Jest suite, and this Android flow in that order. A green Jest run alone does not satisfy issue 12; the final command must reach the Maestro step against the controlled backend.
+The release gate runs type checking, lint, the Jest suite, the Reusables doctor check, and this Android flow in that order. A green Jest run alone does not satisfy issue 12; the final command must reach the Maestro step against the controlled backend.
