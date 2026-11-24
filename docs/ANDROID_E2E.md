@@ -3,13 +3,23 @@
 The critical device flow is `.maestro/critical-offline-flow.yaml`. It covers:
 
 1. `mobile_e2e` signs in and loads the dedicated worklist.
-2. The reader opens `E2E-MOBILE-0001`, records `123.456`, and adds a remark.
+2. The reader opens `E2E-MOBILE-0001`, records `123.456`, adds a remark, and attaches a meter photo.
 3. Airplane mode is enabled before saving, so the app must show `Saved for sync` and `Waiting to sync`.
 4. Maestro force-stops and relaunches the app while offline. The queue must survive the process restart.
 5. Airplane mode is disabled, the reader signs in again, and the queue retries automatically.
-6. History confirms one server reading with `Pending` review status and the submitted values.
+6. History confirms one server reading with `Pending` review status, the submitted values, and the attached photo.
+7. The `2026-11` period filter shows `Showing 1 of ... readings`, which fails if the idempotent retry created a duplicate row.
 
-The flow intentionally omits the optional photo path. The photo path is covered by the existing Jest integration tests; this gate focuses on the failure boundary where a queued reading must survive process death and reconnect safely.
+The photo leg uses the app's own capture screen ("Add photo" then "Take photo"), so the device needs a working camera source; see [Camera fixture](#camera-fixture). The History count assertion is the device-level duplicate check required by issue 12, complementing the Jest idempotency tests.
+
+## Camera fixture
+
+The photo leg goes through `CameraView`, so the device must have a camera configured:
+
+- **Android emulator:** open AVD Manager, edit the AVD, and set **Camera > Back** to `VirtualScene` (or `Webcam0`). A virtual scene still returns a valid JPEG, so no physical subject is needed.
+- **Physical device:** point the rear camera at anything.
+
+Maestro's `launchApp` call grants all permissions, including camera access. If a permission or camera dialog still appears on the first run, accept it once and rerun.
 
 ## Controlled backend
 
