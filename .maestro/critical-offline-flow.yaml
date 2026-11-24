@@ -23,6 +23,10 @@ env:
 - inputText: "123.456"
 - tapOn: "Remarks"
 - inputText: "Maestro offline restart"
+- tapOn: "Add photo"
+- tapOn: "Take photo"
+- assertVisible: "Meter photo preview"
+- assertVisible: "Remove photo"
 - setAirplaneMode: enabled
 - tapOn: "Save reading"
 - assertVisible: "Saved for sync"
@@ -40,7 +44,12 @@ env:
 - extendedWaitUntil:
     visible: "E2E-MOBILE-0001"
     timeout: 30000
+- tapOn:
+    text: "2026-11"
+    index: 0
+- assertVisible: "Showing 1 of .* readings"
 - tapOn: "E2E-MOBILE-0001"
 - assertVisible: "Review status: Pending"
 - assertVisible: "Current reading: 123.456"
 - assertVisible: "Remarks: Maestro offline restart"
+- assertVisible: "Meter photo attached"
