@@ -9,6 +9,7 @@ import type {
   WorklistAssignment,
 } from "@/lib/api/types";
 import { secureTokenStore, type TokenStore } from "@/lib/api/tokenStore";
+import { fileReadingImageCache, type ReadingImageCache } from "@/lib/readings/imageCache";
 
 type Fetch = typeof fetch;
 
@@ -39,7 +40,8 @@ export class ApiClient {
   constructor(
     private readonly baseUrl = API_BASE_URL,
     private readonly tokenStore: TokenStore = secureTokenStore,
-    private readonly fetcher: Fetch = fetch
+    private readonly fetcher: Fetch = fetch,
+    private readonly imageCache: ReadingImageCache = fileReadingImageCache
   ) {}
 
   setSessionExpiredHandler(handler: () => void) {
@@ -125,8 +127,7 @@ export class ApiClient {
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
       const contentType = response.headers.get("Content-Type")?.split(";")[0] || "image/jpeg";
-      // shortcut: the whole photo is held as a base64 data URI, move it to a cache file if photos grow past a few MB.
-      return `data:${contentType};base64,${toBase64(bytes)}`;
+      return this.imageCache.save(readingId, bytes, contentType);
     });
   }
 
@@ -216,22 +217,6 @@ export class ApiClient {
 
 function apiError(body: unknown, status: number) {
   return new ApiError(errorMessage(body), status, errorFields(body));
-}
-
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function toBase64(bytes: Uint8Array): string {
-  let out = "";
-  for (let index = 0; index < bytes.length; index += 3) {
-    const first = bytes[index];
-    const second = bytes[index + 1];
-    const third = bytes[index + 2];
-    const triplet = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
-    out += BASE64_ALPHABET[(triplet >> 18) & 63] + BASE64_ALPHABET[(triplet >> 12) & 63];
-    out += second === undefined ? "=" : BASE64_ALPHABET[(triplet >> 6) & 63];
-    out += third === undefined ? "=" : BASE64_ALPHABET[triplet & 63];
-  }
-  return out;
 }
 
 /** Field-level messages from a DRF error body (``{"field": ["message"]}``). */
