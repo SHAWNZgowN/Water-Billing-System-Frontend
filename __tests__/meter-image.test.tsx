@@ -4,6 +4,7 @@ import { Fragment, useState } from "react";
 import { ApiClient, ApiError } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type { ReadingHistoryEntry, WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import type { ReadingImageCache } from "@/lib/readings/imageCache";
 import { useReadingImage, type ReadingImageResult } from "@/lib/readings/useReadingImage";
 import { HistoryScreen } from "@/app/(tabs)/history";
 import { WorkScreen } from "@/app/(tabs)/work";
@@ -38,10 +39,15 @@ const imageResponse = () =>
     headers: { "Content-Type": "image/jpeg" },
   });
 
-const makeClient = (fetcher: typeof fetch) =>
-  new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher);
+const IMAGE_URI = "file:///cache/reading-images/555.jpg";
 
-const IMAGE_URI = "data:image/jpeg;base64,/9j/4A==";
+const fakeImageCache = (uri = IMAGE_URI) => {
+  const save = jest.fn(async () => uri);
+  return { cache: { save } satisfies ReadingImageCache, save };
+};
+
+const makeClient = (fetcher: typeof fetch, cache = fakeImageCache().cache) =>
+  new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher, cache);
 
 // Fresh client per render so tests share no query cache.
 const wrapper = ({ children }: { children: React.ReactNode }) => {
@@ -63,13 +69,15 @@ describe("authenticated reading image through the boundary", () => {
       requestedInit = init;
       return imageResponse();
     };
-    const client = makeClient(fetcher);
+    const { cache, save } = fakeImageCache();
+    const client = makeClient(fetcher, cache);
     await client.signIn({ username: "reader", password: "secret" });
 
     await expect(client.readingImage(555)).resolves.toBe(IMAGE_URI);
     expect(requestedUrl).toBe("https://api.test/api/v1/plumber/readings/555/image/");
     expect(requestedInit?.method ?? "GET").toBe("GET");
     expect(new Headers(requestedInit?.headers).get("Authorization")).toBe("Bearer access-1");
+    expect(save).toHaveBeenCalledWith(555, new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), "image/jpeg");
   });
 
   it("refreshes once and replays the image request", async () => {
