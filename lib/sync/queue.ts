@@ -1,10 +1,14 @@
 import type { ReadingSubmission } from "@/lib/api/types";
 
 /**
- * Queue state for one reading. `queued` and `uploading` are retryable;
+ * Queue state for one reading. Retryability is defined by `isRetryableStatus`;
  * `conflict` and `needs_attention` need the reader to act.
  */
 export type SubmissionStatus = "queued" | "uploading" | "conflict" | "needs_attention";
+
+/** `queued` and `uploading` are retryable; the other states need the reader to act. */
+export const isRetryableStatus = (status: SubmissionStatus): boolean =>
+  status === "queued" || status === "uploading";
 
 /** Plain field language for a queue state. */
 export const SYNC_STATUS_LABEL: Record<SubmissionStatus, string> = {

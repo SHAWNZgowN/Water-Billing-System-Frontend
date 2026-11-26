@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { StatusTransition } from "@/components/motion";
-import { SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
+import { isRetryableStatus, SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
 /** Field language for the last-attempt error, per queue state. */
@@ -13,9 +13,6 @@ const ERROR_EXPLANATION: Partial<Record<QueuedSubmission["status"], string>> = {
   needs_attention:
     "The server rejected this reading before saving it. Check the details and record it again.",
 };
-
-const isRetryable = (record: QueuedSubmission) =>
-  record.status === "queued" || record.status === "uploading";
 
 /**
  * The submission queue in field language: one card per reading with its plain
@@ -35,7 +32,7 @@ export function SyncScreen({
   onRetry?: (clientSubmissionId: string) => void;
   onOpenHistory?: () => void;
 }) {
-  const waiting = records.filter(isRetryable).length;
+  const waiting = records.filter((record) => isRetryableStatus(record.status)).length;
   const conflicts = records.filter((record) => record.status === "conflict").length;
   const rejected = records.filter((record) => record.status === "needs_attention").length;
 
@@ -117,7 +114,7 @@ export function SyncScreen({
               {record.payload.image_uri ? (
                 <Text className="text-sm text-muted">Meter photo attached</Text>
               ) : null}
-              {isRetryable(record) && record.payload.image_uri ? (
+              {isRetryableStatus(record.status) && record.payload.image_uri ? (
                 <Text className="text-sm text-muted">
                   Retrying keeps your saved photo until the server accepts the reading.
                 </Text>
@@ -141,7 +138,7 @@ export function SyncScreen({
                   No retry or overwrite. This entry stays until it is resolved.
                 </Text>
               ) : null}
-              {isRetryable(record) && onRetry ? (
+              {isRetryableStatus(record.status) && onRetry ? (
                 <Button
                   accessibilityLabel={`Retry now ${record.payload.account_number}`}
                   variant="outline"
