@@ -1,6 +1,6 @@
 import { ApiError } from "@/lib/api/client";
 import type { ReadingSubmission, ReadingSubmissionResponse } from "@/lib/api/types";
-import type { QueuedSubmission, SubmissionQueue } from "@/lib/sync/queue";
+import { isRetryableStatus, type QueuedSubmission, type SubmissionQueue } from "@/lib/sync/queue";
 
 /** Cap on retry delay so an outage never hammers the server or drains the battery. */
 export const MAX_BACKOFF_MS = 60_000;
@@ -139,7 +139,7 @@ export class SubmissionCoordinator {
       const records = await this.deps.queue.list();
       for (const record of records) {
         if (options.only && record.clientSubmissionId !== options.only) continue;
-        if (record.status !== "queued" && record.status !== "uploading") continue;
+        if (!isRetryableStatus(record.status)) continue;
         if (!options.force && record.nextAttemptAt > this.now()) continue;
         const outcome = await this.attempt(record);
         // Authentication recovery belongs to the sign-in flow, not the queue.
