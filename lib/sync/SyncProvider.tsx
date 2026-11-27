@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
-import NetInfo from "@react-native-community/netinfo";
+import NetInfo, { type NetInfoState } from "@react-native-community/netinfo";
 import { apiClient } from "@/lib/api/client";
 import type { ReadingSubmission } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/AuthProvider";
@@ -69,39 +69,38 @@ export function SubmissionSyncProvider({ children }: React.PropsWithChildren) {
     };
   }, [coordinator]);
 
-  // Connectivity is display state only; the server response stays authoritative.
+  // Connectivity drives the offline indicator; it is only a signal to try a
+  // retry, the server response stays authoritative.
   useEffect(() => {
     let active = true;
+    let connected = true;
+    const handleConnectivity = (state: NetInfoState) => {
+      const isConnected = state.isConnected === true;
+      setOnline(isConnected);
+      if (isConnected && !connected && status === "signed-in") {
+        void coordinator.sync({ force: true });
+      }
+      connected = isConnected;
+    };
+
     NetInfo.fetch()
       .then((state) => {
-        if (active) setOnline(state.isConnected === true);
+        if (active) handleConnectivity(state);
       })
       .catch(() => {});
-    const unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-      setOnline(state.isConnected === true);
-    });
+    const unsubscribeNetInfo = NetInfo.addEventListener(handleConnectivity);
+
+    let appState: ReturnType<typeof AppState.addEventListener> | undefined;
+    if (status === "signed-in") {
+      void coordinator.sync({ force: true });
+      appState = AppState.addEventListener("change", (next) => {
+        if (next === "active") void coordinator.sync({ force: true });
+      });
+    }
     return () => {
       active = false;
       unsubscribeNetInfo();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (status !== "signed-in") return;
-    // Connectivity is only a signal to try; the server response stays authoritative.
-    void coordinator.sync({ force: true });
-    const appState = AppState.addEventListener("change", (next) => {
-      if (next === "active") void coordinator.sync({ force: true });
-    });
-    let connected = true;
-    const unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-      const isConnected = state.isConnected === true;
-      if (isConnected && !connected) void coordinator.sync({ force: true });
-      connected = isConnected;
-    });
-    return () => {
-      appState.remove();
-      unsubscribeNetInfo();
+      appState?.remove();
     };
   }, [coordinator, status]);
 
