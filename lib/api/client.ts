@@ -8,7 +8,7 @@ import type {
   TokenRefreshResponse,
   WorklistAssignment,
 } from "@/lib/api/types";
-import { secureTokenStore, type TokenStore } from "@/lib/api/tokenStore";
+import { secureTokenStore, TokenStoreError, type TokenStore } from "@/lib/api/tokenStore";
 import { fileReadingImageCache, type ReadingImageCache } from "@/lib/readings/imageCache";
 
 type Fetch = typeof fetch;
@@ -34,6 +34,7 @@ export class SessionExpiredError extends ApiError {
 
 export class ApiClient {
   private accessToken: string | null = null;
+  private sessionUserId: string | null = null;
   private refreshInFlight: Promise<string> | null = null;
   private onSessionExpired: () => void = () => {};
 
@@ -48,21 +49,48 @@ export class ApiClient {
     this.onSessionExpired = handler;
   }
 
+  /** Identity of the currently authenticated reader, or null when signed out. */
+  getSessionUserId(): string | null {
+    return this.sessionUserId;
+  }
+
   async signIn(credentials: LoginCredentials): Promise<void> {
     const tokens = await this.send<TokenPair>("/token/", {
       method: "POST",
       body: JSON.stringify(credentials),
     });
+    const userId =
+      extractJwtSubject(tokens.refresh) ??
+      extractJwtSubject(tokens.access) ??
+      credentials.username.trim().toLowerCase();
     await this.tokenStore.setRefreshToken(tokens.refresh);
+    await this.tokenStore.setSessionUser?.(userId);
     this.accessToken = tokens.access;
+    this.sessionUserId = userId;
   }
 
   async restoreSession(): Promise<boolean> {
-    const refresh = await this.tokenStore.getRefreshToken();
-    if (!refresh) return false;
+    let refresh: string | null;
+    try {
+      refresh = await this.tokenStore.getRefreshToken();
+    } catch (error) {
+      throw new TokenStoreError("Couldn't read saved session.", error);
+    }
+    if (!refresh) {
+      this.sessionUserId = null;
+      return false;
+    }
+
+    // Resolve user identity before refresh so an offline relaunch still scopes queued work.
+    this.sessionUserId = await this.resolveStoredUserId(refresh);
 
     try {
       this.accessToken = await this.refreshAccess(refresh);
+      const jwtUser = extractJwtSubject(this.accessToken);
+      if (jwtUser && jwtUser !== this.sessionUserId) {
+        this.sessionUserId = jwtUser;
+        await this.tokenStore.setSessionUser?.(jwtUser).catch(() => {});
+      }
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -209,9 +237,42 @@ export class ApiClient {
     return `${this.baseUrl.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
   }
 
+  private async resolveStoredUserId(refreshToken: string): Promise<string | null> {
+    const fromJwt = extractJwtSubject(refreshToken);
+    if (fromJwt) return fromJwt;
+    if (!this.tokenStore.getSessionUser) return null;
+    try {
+      return await this.tokenStore.getSessionUser();
+    } catch (error) {
+      throw new TokenStoreError("Couldn't read saved session.", error);
+    }
+  }
+
   private async clearSession() {
     this.accessToken = null;
+    this.sessionUserId = null;
     await this.tokenStore.clear();
+  }
+}
+
+function extractJwtSubject(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(globalThis.atob(padded)) as {
+      user_id?: unknown;
+      sub?: unknown;
+    };
+    const claim = payload.user_id ?? payload.sub;
+    if (typeof claim === "string" || typeof claim === "number") {
+      const value = String(claim).trim();
+      return value.length > 0 ? value : null;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

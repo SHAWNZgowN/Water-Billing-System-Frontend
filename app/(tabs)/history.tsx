@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import type { ReadingHistoryEntry, ReadingState } from "@/lib/api/types";
 import { METER_CONDITIONS, REVIEW_LABEL } from "@/lib/readings/submission";
 import { useReadingHistory, type ReadingHistoryResult } from "@/lib/history/useHistory";
-import { useSubmissionSync } from "@/lib/sync/SyncProvider";
+import { useRefreshOnRefocus } from "@/lib/sync/SyncProvider";
 
 const STATUS_FILTERS: ReadingState[] = ["pending", "held", "approved", "rejected"];
 
@@ -260,28 +260,8 @@ function ReadingDetail({
 export default function History() {
   const result = useReadingHistory();
   const router = useRouter();
-  const { revision } = useSubmissionSync();
-  const { refresh } = result;
-  const firstFocus = useRef(false);
-  const lastRevision = useRef(revision);
 
-  // Server data is authoritative: reload after returning from submission.
-  useFocusEffect(
-    useCallback(() => {
-      if (!firstFocus.current) {
-        firstFocus.current = true;
-        return;
-      }
-      refresh();
-    }, [refresh])
-  );
-
-  // A confirmed background retry invalidates the displayed history.
-  useEffect(() => {
-    if (revision === lastRevision.current) return;
-    lastRevision.current = revision;
-    refresh();
-  }, [refresh, revision]);
+  useRefreshOnRefocus(result.refresh);
 
   return (
     <HistoryScreen

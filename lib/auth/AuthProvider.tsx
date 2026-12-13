@@ -1,72 +1,85 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { ApiError, apiClient } from "@/lib/api/client";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { apiClient, type ApiClient } from "@/lib/api/client";
 import type { LoginCredentials } from "@/lib/api/types";
+import { SessionLifecycle, type SessionState } from "@/lib/auth/sessionLifecycle";
+import { fileReadingImageCache, type ReadingImageCache } from "@/lib/readings/imageCache";
+import { fileWorklistCache, type WorklistCache } from "@/lib/worklist/cache";
 
 type AuthContextValue = {
-  status: "loading" | "signed-in" | "signed-out";
+  status: SessionState["status"];
+  userId: string | null;
   message: string | null;
+  offlineNotice: string | null;
   signIn(credentials: LoginCredentials): Promise<void>;
   signOut(): Promise<void>;
   clearMessage(): void;
+  registerSyncCleanup(cleanup: (() => void) | null): void;
 };
+
+export type AuthProviderProps = React.PropsWithChildren<{
+  client?: ApiClient;
+  worklistCache?: WorklistCache;
+  imageCache?: ReadingImageCache;
+}>;
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-export function AuthProvider({ children }: React.PropsWithChildren) {
-  const [status, setStatus] = useState<AuthContextValue["status"]>("loading");
-  const [message, setMessage] = useState<string | null>(null);
+export function AuthProvider({
+  children,
+  client = apiClient,
+  worklistCache = fileWorklistCache,
+  imageCache = fileReadingImageCache,
+}: AuthProviderProps) {
+  const queryClient = useContext(QueryClientContext);
+  const lifecycle = useMemo(
+    () =>
+      new SessionLifecycle({
+        apiClient: client,
+        queryClient,
+        worklistCache,
+        imageCache,
+      }),
+    [client, imageCache, queryClient, worklistCache]
+  );
+
+  const [state, setState] = useState<SessionState>(() => lifecycle.getState());
 
   useEffect(() => {
     let active = true;
-    apiClient.setSessionExpiredHandler(() => {
-      if (!active) return;
-      setStatus("signed-out");
-      setMessage("Your session expired. Sign in again to continue.");
+    const unsubscribe = lifecycle.subscribe((next) => {
+      if (active) setState(next);
     });
-    apiClient
-      .restoreSession()
-      .then((restored) => {
-        if (active) setStatus(restored ? "signed-in" : "signed-out");
-      })
-      .catch(() => {
-        if (active) {
-          // Offline relaunch: the stored refresh token is still valid, so stay
-          // signed in and let the sync coordinator retry the refresh later.
-          setStatus("signed-in");
-          setMessage("Working offline. Your queued readings will sync when you're back online.");
-        }
-      });
+    lifecycle.attach();
+    void lifecycle.restore();
     return () => {
       active = false;
-      apiClient.setSessionExpiredHandler(() => {});
+      unsubscribe();
+      lifecycle.detach();
     };
-  }, []);
+  }, [lifecycle]);
+
+  const registerSyncCleanup = useCallback(
+    (cleanup: (() => void) | null) => {
+      lifecycle.setSyncCleanup(cleanup);
+    },
+    [lifecycle]
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      status,
-      message,
-      clearMessage: () => setMessage(null),
+      status: state.status,
+      userId: state.userId,
+      message: state.message,
+      offlineNotice: state.offlineNotice,
+      clearMessage: () => lifecycle.clearMessage(),
       signIn: async (credentials) => {
-        setMessage(null);
-        try {
-          await apiClient.signIn(credentials);
-          setStatus("signed-in");
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 401) {
-            setMessage("Username or password is incorrect.");
-            return;
-          }
-          setMessage("Couldn't sign in. Check your connection and try again.");
-        }
+        await lifecycle.signIn(credentials);
       },
-      signOut: async () => {
-        await apiClient.signOut();
-        setMessage(null);
-        setStatus("signed-out");
-      },
+      signOut: () => lifecycle.signOut(),
+      registerSyncCleanup,
     }),
-    [message, status]
+    [lifecycle, registerSyncCleanup, state.message, state.offlineNotice, state.status, state.userId]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

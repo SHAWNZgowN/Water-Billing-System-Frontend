@@ -43,7 +43,8 @@ const IMAGE_URI = "file:///cache/reading-images/555.jpg";
 
 const fakeImageCache = (uri = IMAGE_URI) => {
   const save = jest.fn(async () => uri);
-  return { cache: { save } satisfies ReadingImageCache, save };
+  const clear = jest.fn(async () => {});
+  return { cache: { save, clear } satisfies ReadingImageCache, save, clear };
 };
 
 const makeClient = (fetcher: typeof fetch, cache = fakeImageCache().cache) =>

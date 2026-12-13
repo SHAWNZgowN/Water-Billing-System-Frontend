@@ -43,6 +43,10 @@ class InMemoryCache {
   async save(assignments: WorklistAssignment[], fetchedAt: number) {
     this.value = { assignments, fetchedAt };
   }
+
+  async clear() {
+    this.value = null;
+  }
 }
 
 const jsonResponse = (status: number, body: unknown) =>
@@ -312,6 +316,8 @@ describe("Work screen", () => {
       <WorkScreen result={readyResult({ status: "loading", assignments: [] })} />
     );
     expect(loading.getByLabelText("Loading your work")).toBeTruthy();
+    expect(loading.getByText("Loading your work\u2026")).toBeTruthy();
+    expect(loading.queryByText(/\\u2026/)).toBeNull();
     await loading.unmount();
 
     const failing = await render(

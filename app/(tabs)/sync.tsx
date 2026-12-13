@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { StatusTransition } from "@/components/motion";
+import { useAuth } from "@/lib/auth/AuthProvider";
 import { isRetryableStatus, SYNC_STATUS_LABEL, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
 
@@ -23,12 +24,14 @@ export function SyncScreen({
   records,
   submitted,
   online,
+  offlineNotice = null,
   onRetry,
   onOpenHistory,
 }: {
   records: QueuedSubmission[];
   submitted: QueuedSubmission[];
   online: boolean;
+  offlineNotice?: string | null;
   onRetry?: (clientSubmissionId: string) => void;
   onOpenHistory?: () => void;
 }) {
@@ -66,6 +69,14 @@ export function SyncScreen({
           </Text>
         </StatusTransition>
       </View>
+
+      {offlineNotice ? (
+        <View className="rounded-md border border-border bg-card p-3">
+          <Text accessibilityRole="status" className="text-sm text-foreground">
+            {offlineNotice}
+          </Text>
+        </View>
+      ) : null}
 
       {records.length === 0 && submitted.length === 0 ? (
         <View className="items-center gap-2 py-8">
@@ -157,6 +168,7 @@ export function SyncScreen({
 }
 
 export default function Sync() {
+  const { offlineNotice } = useAuth();
   const { records, submitted, online, retryNow } = useSubmissionSync();
   const router = useRouter();
 
@@ -165,6 +177,7 @@ export default function Sync() {
       records={records}
       submitted={submitted}
       online={online}
+      offlineNotice={offlineNotice}
       onRetry={(clientSubmissionId) => void retryNow(clientSubmissionId)}
       onOpenHistory={() => router.navigate("/history")}
     />

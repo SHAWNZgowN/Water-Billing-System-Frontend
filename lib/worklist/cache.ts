@@ -14,6 +14,7 @@ export type CachedWorklist = {
 export interface WorklistCache {
   load(): Promise<CachedWorklist | null>;
   save(assignments: WorklistAssignment[], fetchedAt: number): Promise<void>;
+  clear(): Promise<void>;
 }
 
 const CACHE_FILE = "worklist-cache.json";
@@ -37,5 +38,9 @@ export const fileWorklistCache: WorklistCache = {
     const file = new File(Paths.document, CACHE_FILE);
     file.create({ overwrite: true });
     await file.write(JSON.stringify({ assignments, fetchedAt }));
+  },
+  async clear() {
+    const file = new File(Paths.document, CACHE_FILE);
+    if (file.exists) file.delete();
   },
 };

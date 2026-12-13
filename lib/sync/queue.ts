@@ -31,6 +31,8 @@ export type QueuedSubmission = {
   /** HTTP status of the last failed attempt; diagnostics only, never shown first. */
   lastErrorStatus: number | null;
   serverReadingId: number | null;
+  /** Authenticated reader identity that recorded this submission, for multi-user isolation. */
+  ownerId?: string | null;
 };
 
 /**
@@ -38,8 +40,8 @@ export type QueuedSubmission = {
  * Records survive app restarts; the queue is the source of truth for retries.
  */
 export interface SubmissionQueue {
-  /** Oldest first, so submissions replay in capture order. */
-  list(): Promise<QueuedSubmission[]>;
+  /** Oldest first, so submissions replay in capture order. Scoped by ownerId when provided. */
+  list(ownerId?: string | null): Promise<QueuedSubmission[]>;
   /** Insert or replace one record by client submission id. */
   put(record: QueuedSubmission): Promise<void>;
   remove(clientSubmissionId: string): Promise<void>;
@@ -49,8 +51,13 @@ export interface SubmissionQueue {
 export function createMemoryQueue(initial: QueuedSubmission[] = []): SubmissionQueue {
   const records = new Map(initial.map((record) => [record.clientSubmissionId, { ...record }]));
   return {
-    async list() {
-      return [...records.values()].sort((a, b) => a.createdAt - b.createdAt);
+    async list(ownerId) {
+      if (ownerId === null) return [];
+      const items =
+        typeof ownerId === "string"
+          ? [...records.values()].filter((record) => record.ownerId === ownerId)
+          : [...records.values()];
+      return items.sort((a, b) => a.createdAt - b.createdAt);
     },
     async put(record) {
       records.set(record.clientSubmissionId, { ...record });

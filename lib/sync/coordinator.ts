@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/api/client";
+import { ApiError, SessionExpiredError } from "@/lib/api/client";
 import type { ReadingSubmission, ReadingSubmissionResponse } from "@/lib/api/types";
 import { isRetryableStatus, type QueuedSubmission, type SubmissionQueue } from "@/lib/sync/queue";
 
@@ -47,6 +47,8 @@ export type CoordinatorDeps = {
   now?: () => number;
   schedule?: Schedule;
   cancelSchedule?: CancelSchedule;
+  /** Active authenticated user identity; scopes queue reads/writes to prevent cross-user replay. */
+  getOwnerId?: () => string | null;
   /** Called after a confirmed success, before the caller refreshes queries. */
   onSubmitted?(response: ReadingSubmissionResponse, record: QueuedSubmission): void | Promise<void>;
   /**
@@ -64,6 +66,7 @@ export type CoordinatorDeps = {
 export class SubmissionCoordinator {
   private chain: Promise<unknown> = Promise.resolve();
   private timer: unknown = null;
+  private scheduleGeneration = 0;
   private listeners = new Set<() => void>();
   private readonly now: () => number;
   private readonly schedule: Schedule;
@@ -83,9 +86,18 @@ export class SubmissionCoordinator {
     return () => this.listeners.delete(listener);
   }
 
-  /** All durable records, oldest first. */
+  /** Cancel any scheduled retry timer and invalidate in-flight timer scheduling. */
+  cancelScheduled(): void {
+    this.scheduleGeneration += 1;
+    if (this.timer != null) {
+      this.cancelSchedule(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** All durable records for the active reader, oldest first. */
   list(): Promise<QueuedSubmission[]> {
-    return this.deps.queue.list();
+    return this.deps.queue.list(this.currentOwner());
   }
 
   /**
@@ -95,8 +107,10 @@ export class SubmissionCoordinator {
    */
   save(payload: ReadingSubmission): Promise<SubmissionOutcome> {
     return this.serialize(async () => {
+      const ownerId = this.currentOwner();
+      if (ownerId === null) throw new SessionExpiredError();
       const now = this.now();
-      const existing = (await this.deps.queue.list()).find(
+      const existing = (await this.deps.queue.list(ownerId)).find(
         (record) => record.clientSubmissionId === payload.client_submission_id
       );
       if (existing?.status === "conflict") {
@@ -123,12 +137,13 @@ export class SubmissionCoordinator {
         lastError: existing?.lastError ?? null,
         lastErrorStatus: existing?.lastErrorStatus ?? null,
         serverReadingId: existing?.serverReadingId ?? null,
+        ...(ownerId !== undefined ? { ownerId } : {}),
       };
       await this.deps.queue.put(record);
       this.notify();
 
       const outcome = await this.attempt(record);
-      this.scheduleNext();
+      if (outcome.failure !== "authentication") this.scheduleNext();
       return outcome;
     });
   }
@@ -136,16 +151,19 @@ export class SubmissionCoordinator {
   /** Retry every eligible record in order; automatic triggers use this. */
   sync(options: { force?: boolean; only?: string } = {}): Promise<void> {
     return this.serialize(async () => {
-      const records = await this.deps.queue.list();
+      const ownerId = this.currentOwner();
+      if (ownerId === null) return;
+      const records = await this.deps.queue.list(ownerId);
       for (const record of records) {
+        if (this.currentOwner() !== ownerId) return;
         if (options.only && record.clientSubmissionId !== options.only) continue;
         if (!isRetryableStatus(record.status)) continue;
         if (!options.force && record.nextAttemptAt > this.now()) continue;
         const outcome = await this.attempt(record);
         // Authentication recovery belongs to the sign-in flow, not the queue.
-        if (outcome.failure === "authentication") break;
+        if (outcome.failure === "authentication") return;
       }
-      this.scheduleNext();
+      if (this.currentOwner() === ownerId) this.scheduleNext();
     });
   }
 
@@ -227,13 +245,14 @@ export class SubmissionCoordinator {
 
   /** Wake up when the oldest queued record's backoff expires. */
   private scheduleNext() {
-    if (this.timer != null) {
-      this.cancelSchedule(this.timer);
-      this.timer = null;
-    }
+    this.cancelScheduled();
+    const ownerId = this.currentOwner();
+    if (ownerId === null) return;
+    const generation = this.scheduleGeneration;
     this.deps.queue
-      .list()
+      .list(ownerId)
       .then((records) => {
+        if (generation !== this.scheduleGeneration || this.currentOwner() !== ownerId) return;
         const pending = records.filter((record) => record.status === "queued");
         if (pending.length === 0) return;
         const nextAt = Math.min(...pending.map((record) => record.nextAttemptAt));
@@ -244,6 +263,10 @@ export class SubmissionCoordinator {
         }, delay);
       })
       .catch(() => {});
+  }
+
+  private currentOwner(): string | null | undefined {
+    return this.deps.getOwnerId ? this.deps.getOwnerId() : undefined;
   }
 
   private serialize<T>(task: () => Promise<T>): Promise<T> {

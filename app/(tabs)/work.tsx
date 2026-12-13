@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { PressScale, Stagger, StatusTransition } from "@/components/motion";
@@ -8,7 +8,7 @@ import { useAuth } from "@/lib/auth/AuthProvider";
 import type { ReadingSubmission, WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
 import { SYNC_STATUS_LABEL, queuedForStop, type QueuedSubmission } from "@/lib/sync/queue";
-import { useSubmissionSync } from "@/lib/sync/SyncProvider";
+import { useRefreshOnRefocus, useSubmissionSync } from "@/lib/sync/SyncProvider";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
 
 function formatFetched(epochMs: number) {
@@ -25,12 +25,14 @@ function formatFetched(epochMs: number) {
 export function WorkScreen({
   result,
   queued = [],
+  offlineNotice = null,
   onSignOut,
   onOpenCapture,
   onOpenImage,
 }: {
   result: WorklistResult;
   queued?: QueuedSubmission[];
+  offlineNotice?: string | null;
   onSignOut?: () => void;
   onOpenCapture?: (
     assignment: WorklistAssignment,
@@ -72,10 +74,18 @@ export function WorkScreen({
         </View>
       </View>
 
+      {offlineNotice ? (
+        <View className="rounded-md border border-border bg-card p-3">
+          <Text accessibilityRole="status" className="text-sm text-foreground">
+            {offlineNotice}
+          </Text>
+        </View>
+      ) : null}
+
       {result.status === "loading" ? (
         <View className="items-center gap-2 py-8">
           <ActivityIndicator accessibilityLabel="Loading your work" />
-          <Text className="text-muted">Loading your work\u2026</Text>
+          <Text className="text-muted">Loading your work{"\u2026"}</Text>
         </View>
       ) : result.status === "error" ? (
         <View className="items-center gap-3 py-8">
@@ -316,36 +326,18 @@ function StopDetail({
 
 // Assignment list -> stop list -> stop detail -> full-screen capture route.
 export default function Work() {
-  const { signOut } = useAuth();
-  const { records, revision } = useSubmissionSync();
+  const { signOut, offlineNotice } = useAuth();
+  const { records } = useSubmissionSync();
   const router = useRouter();
   const result = useWorklist();
-  const { refresh } = result;
-  const firstFocus = useRef(false);
-  const lastRevision = useRef(revision);
 
-  // Server data is authoritative: refresh after returning from capture.
-  useFocusEffect(
-    useCallback(() => {
-      if (!firstFocus.current) {
-        firstFocus.current = true;
-        return;
-      }
-      refresh();
-    }, [refresh])
-  );
-
-  // A confirmed background retry invalidates the displayed worklist.
-  useEffect(() => {
-    if (revision === lastRevision.current) return;
-    lastRevision.current = revision;
-    refresh();
-  }, [refresh, revision]);
+  useRefreshOnRefocus(result.refresh);
 
   return (
     <WorkScreen
       result={result}
       queued={records}
+      offlineNotice={offlineNotice}
       onSignOut={signOut}
       onOpenCapture={(assignment, stop, draft) =>
         router.push({

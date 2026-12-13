@@ -4,6 +4,8 @@ import { Directory, File, Paths } from "expo-file-system";
 export interface ReadingImageCache {
   /** Store the bytes and return the local file uri. */
   save(readingId: number, bytes: Uint8Array, contentType: string): Promise<string>;
+  /** Delete all cached meter photos (e.g. on sign-out or session expiry). */
+  clear(): Promise<void>;
 }
 
 const CACHE_DIRECTORY = "reading-images";
@@ -19,6 +21,10 @@ export const fileReadingImageCache: ReadingImageCache = {
     await file.write(bytes);
     prune(directory, file.uri);
     return file.uri;
+  },
+  async clear() {
+    const directory = new Directory(Paths.cache, CACHE_DIRECTORY);
+    if (directory.exists) directory.delete();
   },
 };
 
