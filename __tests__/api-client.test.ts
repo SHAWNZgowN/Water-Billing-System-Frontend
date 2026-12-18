@@ -1,4 +1,5 @@
-import { ApiClient, SessionExpiredError } from "@/lib/api/client";
+import { ApiClient, ApiError, SessionExpiredError } from "@/lib/api/client";
+import { classifyFailure } from "@/lib/sync/coordinator";
 import type { TokenStore } from "@/lib/api/tokenStore";
 
 class FakeTokenStore implements TokenStore {
@@ -152,5 +153,79 @@ describe("ApiClient", () => {
     await expect(client.request("/work/")).rejects.toBeInstanceOf(SessionExpiredError);
     expect(store.refreshToken).toBeNull();
     expect(onSessionExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts hung auth, JSON API, multipart upload, and image requests and surfaces retryable errors", async () => {
+    const hungFetch = (): typeof fetch => (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+          { once: true }
+        );
+      });
+
+    // 1. Auth (/token/)
+    const authClient = new ApiClient(
+      "https://api.test/api/v1",
+      new FakeTokenStore(),
+      hungFetch(),
+      undefined,
+      25
+    );
+    const authError = await authClient
+      .signIn({ username: "reader", password: "secret" })
+      .catch((cause) => cause);
+    expect(authError).toBeInstanceOf(Error);
+    expect(authError).not.toBeInstanceOf(ApiError);
+    expect(classifyFailure(authError)).toBe("retryable");
+
+    // Helper for authenticated client where /token/ succeeds and subsequent requests hang.
+    const makeHungAuthedClient = async () => {
+      let authed = false;
+      const fetcher: typeof fetch = (input, init) => {
+        if (!authed && String(input).endsWith("/token/")) {
+          authed = true;
+          return Promise.resolve(jsonResponse(200, { access: "access-1", refresh: "refresh-1" }));
+        }
+        return hungFetch()(input, init);
+      };
+      const client = new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher, undefined, 25);
+      await client.signIn({ username: "reader", password: "secret" });
+      return client;
+    };
+
+    // 2. JSON API
+    const jsonClient = await makeHungAuthedClient();
+    const jsonError = await jsonClient.listWorklist().catch((cause) => cause);
+    expect(jsonError).toBeInstanceOf(Error);
+    expect(jsonError).not.toBeInstanceOf(ApiError);
+    expect(classifyFailure(jsonError)).toBe("retryable");
+
+    // 3. Multipart upload
+    const multipartClient = await makeHungAuthedClient();
+    const multipartError = await multipartClient
+      .submitReading({
+        account_number: "ACC-2026-002",
+        meter_serial_number: "MTR-2026-002",
+        billing_period: "2026-01",
+        reading_date: "2026-01-15",
+        current_reading: "150.500",
+        meter_condition: "normal",
+        remarks: "",
+        client_submission_id: "c8a74e50-2d7c-48c9-bb2e-33671a5ff634",
+        image_uri: "file://documents/meter-photos/uuid.jpg",
+      })
+      .catch((cause) => cause);
+    expect(multipartError).toBeInstanceOf(Error);
+    expect(multipartError).not.toBeInstanceOf(ApiError);
+    expect(classifyFailure(multipartError)).toBe("retryable");
+
+    // 4. Image download
+    const imageClient = await makeHungAuthedClient();
+    const imageError = await imageClient.readingImage(42).catch((cause) => cause);
+    expect(imageError).toBeInstanceOf(Error);
+    expect(imageError).not.toBeInstanceOf(ApiError);
+    expect(classifyFailure(imageError)).toBe("retryable");
   });
 });

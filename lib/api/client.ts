@@ -13,6 +13,9 @@ import { fileReadingImageCache, type ReadingImageCache } from "@/lib/readings/im
 
 type Fetch = typeof fetch;
 
+/** Upper bound on a single HTTP request so hung cellular sockets become retryable errors. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -42,7 +45,8 @@ export class ApiClient {
     private readonly baseUrl = API_BASE_URL,
     private readonly tokenStore: TokenStore = secureTokenStore,
     private readonly fetcher: Fetch = fetch,
-    private readonly imageCache: ReadingImageCache = fileReadingImageCache
+    private readonly imageCache: ReadingImageCache = fileReadingImageCache,
+    private readonly timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
   ) {}
 
   setSessionExpiredHandler(handler: () => void) {
@@ -218,13 +222,43 @@ export class ApiClient {
     if (typeof init.body === "string" && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    return this.fetcher(this.url(path), { ...init, headers });
+    return this.fetchWithTimeout(path, { ...init, headers });
   }
 
   private async send<T>(path: string, init: RequestInit): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Content-Type", "application/json");
-    return this.readResponse<T>(await this.fetcher(this.url(path), { ...init, headers }));
+    return this.readResponse<T>(await this.fetchWithTimeout(path, { ...init, headers }));
+  }
+
+  private async fetchWithTimeout(path: string, init: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const externalSignal = init.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+
+    try {
+      return await this.fetcher(this.url(path), { ...init, signal: controller.signal });
+    } catch (error) {
+      if (timedOut) {
+        throw new Error("Request timed out. Check your connection and try again.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
   }
 
   private async readResponse<T>(response: Response): Promise<T> {

@@ -61,6 +61,7 @@ export function SubmissionSyncProvider({
   const [records, setRecords] = useState<QueuedSubmission[]>([]);
   const [submitted, setSubmitted] = useState<QueuedSubmission[]>([]);
   const [online, setOnline] = useState(true);
+  const onlineRef = useRef(true);
 
   useEffect(() => {
     statusRef.current = status;
@@ -72,6 +73,7 @@ export function SubmissionSyncProvider({
         queue,
         submit: (payload) => client.submitReading(payload),
         getOwnerId: () => client.getSessionUserId(),
+        isOnline: () => onlineRef.current,
         // The queued photo outlives every retry; delete it only on success.
         deleteImage: (payload) =>
           payload.image_uri ? photoStore.remove(payload.image_uri) : undefined,
@@ -99,6 +101,7 @@ export function SubmissionSyncProvider({
     let connected = true;
     const handleConnectivity = (state: NetInfoState) => {
       const isConnected = state.isConnected === true;
+      onlineRef.current = isConnected;
       setOnline(isConnected);
       if (isConnected && !connected && statusRef.current === "signed-in") {
         void coordinator.sync({ force: true });

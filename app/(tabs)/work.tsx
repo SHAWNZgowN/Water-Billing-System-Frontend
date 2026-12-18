@@ -339,13 +339,12 @@ export default function Work() {
       queued={records}
       offlineNotice={offlineNotice}
       onSignOut={signOut}
-      onOpenCapture={(assignment, stop, draft) =>
+      onOpenCapture={(assignment, stop) =>
         router.push({
           pathname: "/capture",
           params: {
-            stop: JSON.stringify(stop),
-            billing_period: assignment.billing_period,
-            ...(draft ? { draft: JSON.stringify(draft) } : {}),
+            assignment_id: String(assignment.assignment_id),
+            route_stop_id: String(stop.route_stop_id),
           },
         })
       }

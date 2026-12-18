@@ -1,24 +1,55 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { ScrollView } from "react-native";
+import { ActivityIndicator, ScrollView, View } from "react-native";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { CaptureScreen } from "@/components/readings/CaptureScreen";
-import type { ReadingSubmission, WorklistStop } from "@/lib/api/types";
+import type { ReadingSubmission, WorklistAssignment, WorklistStop } from "@/lib/api/types";
+import { queuedForStop, type QueuedSubmission } from "@/lib/sync/queue";
 import { useSubmissionSync } from "@/lib/sync/SyncProvider";
+import { useWorklist } from "@/lib/worklist/useWorklist";
 
-// Full-screen capture route outside the tab bar; the stop arrives as route state.
+/** Resolve a capture stop and any correctable needs-attention draft from IDs alone. */
+export function resolveCaptureTarget(
+  assignments: WorklistAssignment[],
+  records: QueuedSubmission[],
+  params: { assignment_id?: string | string[]; route_stop_id?: string | string[] }
+): { assignment: WorklistAssignment; stop: WorklistStop; draft?: ReadingSubmission } | null {
+  const assignmentId = parsePositiveInt(params.assignment_id);
+  const routeStopId = parsePositiveInt(params.route_stop_id);
+  if (assignmentId == null || routeStopId == null) return null;
+
+  const assignment = assignments.find((item) => item.assignment_id === assignmentId);
+  if (!assignment) return null;
+
+  const stop = assignment.stops.find((item) => item.route_stop_id === routeStopId);
+  if (!stop) return null;
+
+  const queued = queuedForStop(records, stop.account_number, assignment.billing_period);
+  const draft = queued?.status === "needs_attention" ? queued.payload : undefined;
+  return { assignment, stop, draft };
+}
+
+// Full-screen capture route outside the tab bar; resolves stop and draft by IDs.
 export default function Capture() {
   const router = useRouter();
-  const { save } = useSubmissionSync();
+  const { save, records } = useSubmissionSync();
+  const worklist = useWorklist();
   const params = useLocalSearchParams<{
-    stop?: string;
-    billing_period?: string;
-    draft?: string;
+    assignment_id?: string;
+    route_stop_id?: string;
   }>();
-  const stop = parseStop(params.stop);
-  const draft = parseDraft(params.draft);
+  const target = resolveCaptureTarget(worklist.assignments, records, params);
 
-  if (!stop || !params.billing_period) {
+  if (!target && worklist.status === "loading") {
+    return (
+      <View className="flex-1 items-center justify-center gap-2 bg-background p-4">
+        <ActivityIndicator accessibilityLabel="Loading stop" />
+        <Text className="text-muted">Loading stop{"\u2026"}</Text>
+      </View>
+    );
+  }
+
+  if (!target) {
     return (
       <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
         <Text accessibilityRole="alert" className="text-base text-destructive">
@@ -33,32 +64,18 @@ export default function Capture() {
 
   return (
     <CaptureScreen
-      stop={stop}
-      billingPeriod={params.billing_period}
-      draft={draft ?? undefined}
+      stop={target.stop}
+      billingPeriod={target.assignment.billing_period}
+      draft={target.draft}
       sync={{ save }}
       onDone={() => router.back()}
     />
   );
 }
 
-function parseStop(raw: string | undefined): WorklistStop | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as WorklistStop;
-    return typeof parsed?.route_stop_id === "number" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-/** A needs-attention draft arrives as JSON so capture can be reopened pre-filled. */
-function parseDraft(raw: string | undefined): ReadingSubmission | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as ReadingSubmission;
-    return parsed && typeof parsed.client_submission_id === "string" ? parsed : null;
-  } catch {
-    return null;
-  }
+function parsePositiveInt(raw: string | string[] | undefined): number | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }

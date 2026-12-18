@@ -49,6 +49,8 @@ export type CoordinatorDeps = {
   cancelSchedule?: CancelSchedule;
   /** Active authenticated user identity; scopes queue reads/writes to prevent cross-user replay. */
   getOwnerId?: () => string | null;
+  /** Current device connectivity; when false, save() persists and resolves immediately as queued. */
+  isOnline?: () => boolean;
   /** Called after a confirmed success, before the caller refreshes queries. */
   onSubmitted?(response: ReadingSubmissionResponse, record: QueuedSubmission): void | Promise<void>;
   /**
@@ -64,7 +66,10 @@ export type CoordinatorDeps = {
  * with the same client submission id and payload.
  */
 export class SubmissionCoordinator {
-  private chain: Promise<unknown> = Promise.resolve();
+  private readonly serializeWrite = createSerializer();
+  private readonly serializeUpload = createSerializer();
+  private activeUploads = 0;
+  private drainPending = false;
   private timer: unknown = null;
   private scheduleGeneration = 0;
   private listeners = new Set<() => void>();
@@ -101,12 +106,13 @@ export class SubmissionCoordinator {
   }
 
   /**
-   * Persist the observation before uploading, then attempt it once. An
-   * unchanged resave (same UUID) keeps its original identity; a corrected
-   * needs-attention draft is allowed to update, but a conflict never is.
+   * Persist the observation before uploading, then attempt it once if online and
+   * no upload is already in flight. An unchanged resave (same UUID) keeps its
+   * original identity; a corrected needs-attention draft is allowed to update,
+   * but a conflict never is.
    */
-  save(payload: ReadingSubmission): Promise<SubmissionOutcome> {
-    return this.serialize(async () => {
+  async save(payload: ReadingSubmission): Promise<SubmissionOutcome> {
+    const persisted = await this.serializeWrite(async () => {
       const ownerId = this.currentOwner();
       if (ownerId === null) throw new SessionExpiredError();
       const now = this.now();
@@ -115,14 +121,17 @@ export class SubmissionCoordinator {
       );
       if (existing?.status === "conflict") {
         return {
-          status: "conflict",
-          record: existing,
-          error: {
-            message: existing.lastError ?? "This submission conflicts with an earlier reading.",
-            status: 409,
-            fields: {},
+          conflict: {
+            status: "conflict" as const,
+            record: existing,
+            error: {
+              message: existing.lastError ?? "This submission conflicts with an earlier reading.",
+              status: 409,
+              fields: {},
+            },
+            failure: "conflict" as const,
           },
-          failure: "conflict",
+          record: null,
         };
       }
 
@@ -141,30 +150,74 @@ export class SubmissionCoordinator {
       };
       await this.deps.queue.put(record);
       this.notify();
+      return { conflict: null, record };
+    });
 
-      const outcome = await this.attempt(record);
-      if (outcome.failure !== "authentication") this.scheduleNext();
-      return outcome;
+    if (persisted.conflict) return persisted.conflict;
+    const record = persisted.record;
+
+    if (this.deps.isOnline && !this.deps.isOnline()) {
+      return { status: "queued", record };
+    }
+
+    if (this.activeUploads > 0) {
+      this.drainPending = true;
+      return { status: "queued", record };
+    }
+
+    this.activeUploads += 1;
+    return this.serializeUpload(async () => {
+      let shouldDrain = false;
+      try {
+        const outcome = await this.attempt(record);
+        if (outcome.failure !== "authentication") {
+          if (this.drainPending) {
+            this.drainPending = false;
+            shouldDrain = true;
+          } else {
+            this.scheduleNext();
+          }
+        }
+        return outcome;
+      } finally {
+        this.activeUploads -= 1;
+        if (shouldDrain) void this.sync();
+      }
     });
   }
 
   /** Retry every eligible record in order; automatic triggers use this. */
   sync(options: { force?: boolean; only?: string } = {}): Promise<void> {
-    return this.serialize(async () => {
-      const ownerId = this.currentOwner();
-      if (ownerId === null) return;
+    this.activeUploads += 1;
+    return this.serializeUpload(async () => {
+      try {
+        await this.drainQueue(options);
+      } finally {
+        this.activeUploads -= 1;
+      }
+    });
+  }
+
+  private async drainQueue(options: { force?: boolean; only?: string }): Promise<void> {
+    const ownerId = this.currentOwner();
+    if (ownerId === null) return;
+    let currentOptions = options;
+    while (true) {
+      this.drainPending = false;
       const records = await this.deps.queue.list(ownerId);
       for (const record of records) {
         if (this.currentOwner() !== ownerId) return;
-        if (options.only && record.clientSubmissionId !== options.only) continue;
+        if (currentOptions.only && record.clientSubmissionId !== currentOptions.only) continue;
         if (!isRetryableStatus(record.status)) continue;
-        if (!options.force && record.nextAttemptAt > this.now()) continue;
+        if (!currentOptions.force && record.nextAttemptAt > this.now()) continue;
         const outcome = await this.attempt(record);
         // Authentication recovery belongs to the sign-in flow, not the queue.
         if (outcome.failure === "authentication") return;
       }
-      if (this.currentOwner() === ownerId) this.scheduleNext();
-    });
+      if (!this.drainPending || this.currentOwner() !== ownerId) break;
+      currentOptions = { force: false };
+    }
+    if (this.currentOwner() === ownerId) this.scheduleNext();
   }
 
   /** Explicit user action: ignore backoff and try queued work now. Pass an id to retry one entry. */
@@ -269,18 +322,21 @@ export class SubmissionCoordinator {
     return this.deps.getOwnerId ? this.deps.getOwnerId() : undefined;
   }
 
-  private serialize<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.chain.then(task, task);
-    this.chain = run.then(
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+function createSerializer() {
+  let chain: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = chain.then(task, task);
+    chain = run.then(
       () => undefined,
       () => undefined
     );
     return run;
-  }
-
-  private notify() {
-    for (const listener of this.listeners) listener();
-  }
+  };
 }
 
 function statusFor(failure: FailureKind): "queued" | "conflict" | "needs_attention" {
