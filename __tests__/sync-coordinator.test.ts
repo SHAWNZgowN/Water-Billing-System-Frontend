@@ -339,4 +339,74 @@ describe("submission coordinator", () => {
     expect(queuedForStop([record], "ACC-2026-002", "2026-01")).toBe(record);
     expect(queuedForStop([record], "ACC-2026-002", "2026-02")).toBeNull();
   });
+
+  it("persists save() immediately while a background sync() upload is stalled, then drains it", async () => {
+    const first = queuedRecord({ createdAt: 1_000 });
+    const secondPayload = submission({
+      account_number: "ACC-2026-003",
+      client_submission_id: "d9b85f61-3e8d-49da-ac3f-44782b6a0075",
+    });
+    let markFirstStarted!: () => void;
+    const firstUploadStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    let finishFirst!: (response: ReadingSubmissionResponse) => void;
+    const uploaded: string[] = [];
+    const queue = createMemoryQueue([first]);
+    const coordinator = new SubmissionCoordinator({
+      queue,
+      submit: (payload) => {
+        uploaded.push(payload.account_number);
+        if (payload.client_submission_id === first.clientSubmissionId) {
+          markFirstStarted();
+          return new Promise<ReadingSubmissionResponse>((resolve) => {
+            finishFirst = resolve;
+          });
+        }
+        return Promise.resolve(serverResponse({ reading_id: 43, account_number: payload.account_number }));
+      },
+      now: () => 2_000,
+      schedule: () => 1,
+      cancelSchedule: () => {},
+    });
+
+    const syncing = coordinator.sync({ force: true });
+    await firstUploadStarted;
+
+    // save() must persist and return promptly without waiting on the stalled sync().
+    const outcome = await coordinator.save(secondPayload);
+    expect(outcome.status).toBe("queued");
+    const persisted = await queue.list();
+    expect(persisted.map((r) => r.clientSubmissionId)).toContain(secondPayload.client_submission_id);
+
+    // Unblock the stalled upload; the newly queued submission drains automatically.
+    finishFirst(serverResponse({ reading_id: 42 }));
+    await syncing;
+    expect(uploaded).toEqual(["ACC-2026-002", "ACC-2026-003"]);
+    await expect(queue.list()).resolves.toEqual([]);
+  });
+
+  it("resolves save() promptly as queued without uploading when known offline", async () => {
+    const queue = createMemoryQueue();
+    const submit = jest.fn(async () => serverResponse());
+    const coordinator = new SubmissionCoordinator({
+      queue,
+      submit,
+      isOnline: () => false,
+      now: () => 1_000,
+      schedule: () => 1,
+      cancelSchedule: () => {},
+    });
+
+    const outcome = await coordinator.save(submission());
+
+    expect(outcome.status).toBe("queued");
+    expect(submit).not.toHaveBeenCalled();
+    const [record] = await queue.list();
+    expect(record).toMatchObject({
+      clientSubmissionId: submission().client_submission_id,
+      status: "queued",
+      attempts: 0,
+    });
+  });
 });

@@ -74,11 +74,18 @@ export function CaptureScreen({
   const readingDate = draft?.reading_date ?? observationDate();
 
   const openCamera = async () => {
-    const granted = cameraPermission?.granted ?? (await requestCameraPermission()).granted;
-    if (granted) {
+    setMessage(null);
+    const permission = cameraPermission?.granted
+      ? cameraPermission
+      : await requestCameraPermission();
+    if (permission.granted) {
       setCameraOpen(true);
     } else {
-      setMessage("Camera access is needed to attach a meter photo.");
+      setMessage(
+        permission.canAskAgain === false
+          ? "Camera access is blocked. Enable camera permission in your device settings to attach a meter photo."
+          : "Camera access is needed to attach a meter photo."
+      );
     }
   };
 

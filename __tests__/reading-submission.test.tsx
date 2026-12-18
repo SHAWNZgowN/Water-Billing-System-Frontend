@@ -1,6 +1,7 @@
 import { fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import { useCameraPermissions } from "expo-camera";
 import { ApiClient, ApiError } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type {
@@ -40,7 +41,10 @@ jest.mock("expo-camera", () => {
       }));
       return null;
     }),
-    useCameraPermissions: () => [{ granted: true }, jest.fn(async () => ({ granted: true }))],
+    useCameraPermissions: jest.fn(() => [
+      { granted: true, canAskAgain: true },
+      jest.fn(async () => ({ granted: true, canAskAgain: true })),
+    ]),
   };
 });
 
@@ -483,6 +487,58 @@ describe("Capture screen", () => {
     expect(durablePhotoStore.remove).toHaveBeenCalledWith(
       "file://documents/meter-photos/uuid.jpg"
     );
+  });
+
+  it("requests camera permission on fresh install (granted: false) and opens camera when granted", async () => {
+    const requestPermission = jest.fn(async () => ({ granted: true, canAskAgain: true }));
+    (useCameraPermissions as jest.Mock).mockReturnValueOnce([
+      { granted: false, canAskAgain: true },
+      requestPermission,
+    ]);
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save: jest.fn() }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Add photo"));
+
+    await waitFor(() => expect(screen.getByLabelText("Take photo")).toBeTruthy());
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows clear permission guidance when camera permission is denied", async () => {
+    const requestPermission = jest.fn(async () => ({ granted: false, canAskAgain: true }));
+    (useCameraPermissions as jest.Mock).mockReturnValueOnce([
+      { granted: false, canAskAgain: true },
+      requestPermission,
+    ]);
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save: jest.fn() }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Add photo"));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Camera access is needed to attach a meter photo\./)).toBeTruthy()
+    );
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Take photo")).toBeNull();
+  });
+
+  it("guides the reader to device settings when camera permission cannot be asked again", async () => {
+    const requestPermission = jest.fn(async () => ({ granted: false, canAskAgain: false }));
+    (useCameraPermissions as jest.Mock).mockReturnValueOnce([
+      { granted: false, canAskAgain: false },
+      requestPermission,
+    ]);
+    const screen = await render(
+      <CaptureScreen stop={stop()} billingPeriod="2026-01" sync={{ save: jest.fn() }} />
+    );
+
+    await fireEvent.press(screen.getByLabelText("Add photo"));
+
+    await waitFor(() => expect(screen.getByText(/device settings/i)).toBeTruthy());
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Take photo")).toBeNull();
   });
 });
 
