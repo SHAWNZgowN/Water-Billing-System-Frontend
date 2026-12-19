@@ -718,4 +718,26 @@ describe("Reading history", () => {
     expect(screen.queryByText(/Period 2026-01 ·/)).toBeNull();
     expect(screen.getByText("Showing 1 of 2 readings.")).toBeTruthy();
   });
+
+  it("virtualizes large reading histories and filters them through FlatList", async () => {
+    const readings = Array.from({ length: 120 }, (_, i) =>
+      entry({
+        reading_id: 1000 + i,
+        account_number: `ACC-2026-${String(i + 1).padStart(3, "0")}`,
+        billing_period: i === 119 ? "2026-02" : "2026-01",
+        status: i === 119 ? "approved" : "pending",
+      })
+    );
+    const screen = await render(
+      <HistoryScreen result={{ status: "ready", readings, error: null, refresh: () => {} }} />
+    );
+
+    // Virtualization: initial window mounts early readings without mounting the tail.
+    expect(screen.getByText(/ACC-2026-001/)).toBeTruthy();
+    expect(screen.queryByText(/ACC-2026-120/)).toBeNull();
+
+    await fireEvent.press(screen.getByLabelText("2026-02"));
+    expect(screen.getByText(/ACC-2026-120/)).toBeTruthy();
+    expect(screen.getByText("Showing 1 of 120 readings.")).toBeTruthy();
+  });
 });

@@ -90,7 +90,12 @@ class FakeImageCache implements ReadingImageCache {
   files = new Map<number, string>();
   clearCount = 0;
 
-  async save(readingId: number, _bytes: Uint8Array, _contentType: string) {
+  async download(
+    readingId: number,
+    _url: string,
+    _headers: Record<string, string>,
+    _signal?: AbortSignal
+  ) {
     const uri = `file:///cache/reading-images/${readingId}.jpg`;
     this.files.set(readingId, uri);
     return uri;
@@ -261,7 +266,9 @@ describe("SessionLifecycle seam", () => {
     queryClient.setQueryData(READINGS_QUERY_KEY, [makeHistory("ACC-ALICE-001")]);
     queryClient.setQueryData(["reading-image", 55], "file:///cache/reading-images/55.jpg");
     await worklistCache.save([makeAssignment("Alice Route", "ACC-ALICE-001", "Alice Customer")], 1000);
-    await imageCache.save(55, new Uint8Array([1, 2, 3]), "image/jpeg");
+    await imageCache.download(55, "https://api.test/api/v1/plumber/readings/55/image/", {
+      Authorization: "Bearer token",
+    });
 
     // Queue a failing submission so a retry timer is scheduled.
     offline = true;
@@ -330,7 +337,9 @@ describe("SessionLifecycle seam", () => {
     await lifecycle.signIn({ username: "alice", password: "secret" });
     queryClient.setQueryData(WORKLIST_QUERY_KEY, { assignments: [], stale: false, cachedFetchedAt: null });
     await worklistCache.save([makeAssignment("Alice Route", "ACC-ALICE-001", "Alice Customer")], 1000);
-    await imageCache.save(55, new Uint8Array([1, 2, 3]), "image/jpeg");
+    await imageCache.download(55, "https://api.test/api/v1/plumber/readings/55/image/", {
+      Authorization: "Bearer token",
+    });
 
     await coordinator.save(ALICE_SUBMISSION);
     await waitFor(() => expect(scheduledTimers.size).toBe(1));
@@ -416,7 +425,9 @@ describe("SessionLifecycle seam", () => {
     await lifecycle.signIn({ username: "alice", password: "secret" });
     const aliceWork = await client.listWorklist();
     await worklistCache.save(aliceWork, 1000);
-    await imageCache.save(55, new Uint8Array([1, 2, 3]), "image/jpeg");
+    await imageCache.download(55, "https://api.test/api/v1/plumber/readings/55/image/", {
+      Authorization: "Bearer token",
+    });
 
     offline = true;
     const savedOffline = await coordinator.save(ALICE_SUBMISSION);

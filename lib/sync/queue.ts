@@ -68,6 +68,20 @@ export function createMemoryQueue(initial: QueuedSubmission[] = []): SubmissionQ
   };
 }
 
+/** Composite lookup key for a stop's queued submission. */
+export const stopQueueKey = (accountNumber: string, billingPeriod: string) =>
+  `${accountNumber}\u0000${billingPeriod}`;
+
+/** Pre-index queued records by (account_number, billing_period) for O(1) stop lookup. */
+export function indexQueuedByStop(records: QueuedSubmission[]): Map<string, QueuedSubmission> {
+  const index = new Map<string, QueuedSubmission>();
+  for (const record of records) {
+    const key = stopQueueKey(record.payload.account_number, record.payload.billing_period);
+    if (!index.has(key)) index.set(key, record);
+  }
+  return index;
+}
+
 /** The queued record for a stop, if its reading has not reached the server yet. */
 export function queuedForStop(
   records: QueuedSubmission[],

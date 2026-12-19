@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ActivityIndicator, ScrollView, View } from "react-native";
+import { useMemo, useState, type ReactElement } from "react";
+import { ActivityIndicator, FlatList, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
@@ -7,7 +7,12 @@ import { PressScale, Stagger, StatusTransition } from "@/components/motion";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import type { ReadingSubmission, WorklistAssignment, WorklistStop } from "@/lib/api/types";
 import { REVIEW_LABEL, stopLockReason } from "@/lib/readings/submission";
-import { SYNC_STATUS_LABEL, queuedForStop, type QueuedSubmission } from "@/lib/sync/queue";
+import {
+  SYNC_STATUS_LABEL,
+  indexQueuedByStop,
+  stopQueueKey,
+  type QueuedSubmission,
+} from "@/lib/sync/queue";
 import { useRefreshOnRefocus, useSubmissionSync } from "@/lib/sync/SyncProvider";
 import { useWorklist, type WorklistResult } from "@/lib/worklist/useWorklist";
 
@@ -54,9 +59,10 @@ export function WorkScreen({
     result.assignments.find((item) => item.assignment_id === selectedAssignmentId) ?? null;
   const selectedStop =
     selectedAssignment?.stops.find((stop) => stop.route_stop_id === selectedStopId) ?? null;
+  const queuedByStop = useMemo(() => indexQueuedByStop(queued), [queued]);
 
-  return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+  const header = (
+    <View className="gap-3">
       <View className="gap-1">
         <Text variant="h1" className="text-left text-foreground">
           Work
@@ -81,6 +87,33 @@ export function WorkScreen({
           </Text>
         </View>
       ) : null}
+    </View>
+  );
+
+  const footer = onSignOut ? (
+    <View className="items-center pt-2">
+      <Button variant="outline" onPress={onSignOut}>
+        <Text>Log out</Text>
+      </Button>
+    </View>
+  ) : undefined;
+
+  if (result.status === "ready" && selectedAssignment && !selectedStop) {
+    return (
+      <StopList
+        assignment={selectedAssignment}
+        queuedByStop={queuedByStop}
+        header={header}
+        footer={footer}
+        onBack={() => setSelectedAssignmentId(null)}
+        onOpenStop={(stopId) => setSelectedStopId(stopId)}
+      />
+    );
+  }
+
+  return (
+    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+      {header}
 
       {result.status === "loading" ? (
         <View className="items-center gap-2 py-8">
@@ -100,21 +133,14 @@ export function WorkScreen({
         <StopDetail
           assignment={selectedAssignment!}
           stop={selectedStop}
-          queued={queuedForStop(
-            queued,
-            selectedStop.account_number,
-            selectedAssignment!.billing_period
-          )}
+          queued={
+            queuedByStop.get(
+              stopQueueKey(selectedStop.account_number, selectedAssignment!.billing_period)
+            ) ?? null
+          }
           onBack={() => setSelectedStopId(null)}
           onOpenCapture={onOpenCapture}
           onOpenImage={onOpenImage}
-        />
-      ) : selectedAssignment ? (
-        <StopList
-          assignment={selectedAssignment}
-          queued={queued}
-          onBack={() => setSelectedAssignmentId(null)}
-          onOpenStop={(stopId) => setSelectedStopId(stopId)}
         />
       ) : result.assignments.length === 0 ? (
         <View className="items-center gap-2 py-8">
@@ -150,57 +176,67 @@ export function WorkScreen({
         </View>
       )}
 
-      {onSignOut ? (
-        <View className="items-center pt-2">
-          <Button variant="outline" onPress={onSignOut}>
-            <Text>Log out</Text>
-          </Button>
-        </View>
-      ) : null}
+      {footer}
     </ScrollView>
   );
 }
 
 function StopList({
   assignment,
-  queued,
+  queuedByStop,
+  header,
+  footer,
   onBack,
   onOpenStop,
 }: {
   assignment: WorklistAssignment;
-  queued: QueuedSubmission[];
+  queuedByStop: Map<string, QueuedSubmission>;
+  header: ReactElement;
+  footer?: ReactElement;
   onBack: () => void;
   onOpenStop: (stopId: number) => void;
 }) {
   return (
-    <View className="gap-2">
-      <Button variant="ghost" onPress={onBack} className="self-start">
-        <Text>{"\u2190"} Assignments</Text>
-      </Button>
-      <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
-      <Text className="text-sm text-muted">
-        {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
-        {assignment.status}
-      </Text>
-      <Text className="text-sm text-foreground">
-        Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops} {"\u00B7"}{" "}
-        Remaining {assignment.remaining_stops}
-      </Text>
-      {assignment.stops.map((stop) => (
-        <PressScale
-          key={stop.route_stop_id}
+    <FlatList
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-2 p-4"
+      data={assignment.stops}
+      keyExtractor={(stop) => String(stop.route_stop_id)}
+      ListHeaderComponent={
+        <View className="gap-2 pb-1">
+          {header}
+          <Button variant="ghost" onPress={onBack} className="self-start">
+            <Text>{"\u2190"} Assignments</Text>
+          </Button>
+          <Text className="text-lg font-semibold text-foreground">{assignment.route_name}</Text>
+          <Text className="text-sm text-muted">
+            {assignment.route_code} {"\u00B7"} Period {assignment.billing_period} {"\u00B7"}{" "}
+            {assignment.status}
+          </Text>
+          <Text className="text-sm text-foreground">
+            Total {assignment.total_stops} {"\u00B7"} Completed {assignment.completed_stops}{" "}
+            {"\u00B7"} Remaining {assignment.remaining_stops}
+          </Text>
+        </View>
+      }
+      ListFooterComponent={footer}
+      renderItem={({ item: stop }) => (
+        <Pressable
           accessibilityLabel={`Stop ${stop.sequence}: ${stop.account_number} ${stop.customer_name}`}
           accessibilityRole="button"
           onPress={() => onOpenStop(stop.route_stop_id)}
-          className="gap-0.5 rounded-md border border-border bg-card p-3 active:bg-accent"
+          className="gap-0.5 rounded-md border border-border bg-card p-3 active:bg-accent active:opacity-80"
         >
           <StopSummary
             stop={stop}
-            queued={queuedForStop(queued, stop.account_number, assignment.billing_period)}
+            queued={
+              queuedByStop.get(stopQueueKey(stop.account_number, assignment.billing_period)) ??
+              null
+            }
           />
-        </PressScale>
-      ))}
-    </View>
+        </Pressable>
+      )}
+    />
   );
 }
 
@@ -222,11 +258,9 @@ function StopSummary({ stop, queued }: { stop: WorklistStop; queued: QueuedSubmi
         {stop.is_writable ? "" : " \u00B7 Not writable"}
       </Text>
       {queued ? (
-        <StatusTransition value={queued.status}>
-          <Text className="text-sm font-medium text-foreground">
-            Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
-          </Text>
-        </StatusTransition>
+        <Text className="text-sm font-medium text-foreground">
+          Saved on this device {"\u00B7"} {SYNC_STATUS_LABEL[queued.status]}
+        </Text>
       ) : null}
     </>
   );

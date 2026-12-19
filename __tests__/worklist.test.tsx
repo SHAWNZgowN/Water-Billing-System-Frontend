@@ -370,4 +370,66 @@ describe("Work screen", () => {
     expect(screen.getByText("Offline")).toBeTruthy();
     expect(screen.getByText(/Showing saved work/)).toBeTruthy();
   });
+
+  it("virtualizes long stop lists with O(1) queued badges and no per-row Reanimated shared values", async () => {
+    const Reanimated = require("react-native-reanimated") as {
+      useSharedValue: (initial: unknown) => { value: unknown };
+    };
+    const sharedValueSpy = jest.spyOn(Reanimated, "useSharedValue");
+
+    const stops = Array.from({ length: 120 }, (_, i) =>
+      stop({
+        route_stop_id: 1000 + i,
+        sequence: i + 1,
+        account_number: `ACC-2026-${String(i + 1).padStart(3, "0")}`,
+        customer_name: `Customer ${i + 1}`,
+      })
+    );
+    const largeAssignment: WorklistAssignment = {
+      ...representative[0],
+      total_stops: stops.length,
+      completed_stops: 0,
+      remaining_stops: stops.length,
+      stops,
+    };
+    const matchingQueued = failedDraft({
+      clientSubmissionId: "sub-match",
+      status: "queued",
+      payload: {
+        ...failedDraft().payload,
+        account_number: "ACC-2026-002",
+        billing_period: "2026-01",
+      },
+    });
+    const wrongPeriodQueued = failedDraft({
+      clientSubmissionId: "sub-other-period",
+      status: "needs_attention",
+      payload: {
+        ...failedDraft().payload,
+        account_number: "ACC-2026-001",
+        billing_period: "2025-12",
+      },
+    });
+
+    const screen = await render(
+      <WorkScreen
+        result={readyResult({ assignments: [largeAssignment] })}
+        queued={[matchingQueued, wrongPeriodQueued]}
+      />
+    );
+
+    sharedValueSpy.mockClear();
+    await fireEvent.press(screen.getByLabelText(/^Assignment /));
+
+    // Virtualization: initial render window shows early stops without mounting the tail.
+    expect(screen.getByText(/Customer 1$/)).toBeTruthy();
+    expect(screen.queryByText(/Customer 120$/)).toBeNull();
+    // Queued badge matches (account_number, billing_period) and ignores mismatched periods.
+    expect(screen.getByText(/Waiting to sync/)).toBeTruthy();
+    expect(screen.queryByText(/Needs attention/)).toBeNull();
+    // No Reanimated shared values allocated per stop row.
+    expect(sharedValueSpy).not.toHaveBeenCalled();
+
+    sharedValueSpy.mockRestore();
+  });
 });

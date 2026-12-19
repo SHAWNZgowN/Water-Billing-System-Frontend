@@ -15,6 +15,7 @@
     },
     "android": {
       "package": "com.corteswaterworks.mobile",
+      "allowBackup": false,
       "permissions": [
         "CAMERA"
       ],
@@ -24,6 +25,7 @@
       }
     },
     "plugins": [
+      "./plugins/withAndroidReleaseHardening",
       "expo-sqlite",
       [
         "expo-camera",

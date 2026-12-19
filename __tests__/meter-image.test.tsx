@@ -1,10 +1,15 @@
 import { act, fireEvent, render, renderHook, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
-import { ApiClient, ApiError } from "@/lib/api/client";
+import { File } from "expo-file-system";
+import { ApiClient, ApiError, SessionExpiredError } from "@/lib/api/client";
 import type { TokenStore } from "@/lib/api/tokenStore";
 import type { ReadingHistoryEntry, WorklistAssignment, WorklistStop } from "@/lib/api/types";
-import type { ReadingImageCache } from "@/lib/readings/imageCache";
+import {
+  fileReadingImageCache,
+  ImageDownloadHttpError,
+  type ReadingImageCache,
+} from "@/lib/readings/imageCache";
 import { useReadingImage, type ReadingImageResult } from "@/lib/readings/useReadingImage";
 import { HistoryScreen } from "@/app/(tabs)/history";
 import { WorkScreen } from "@/app/(tabs)/work";
@@ -33,18 +38,14 @@ const jsonResponse = (status: number, body: unknown) =>
     headers: { "Content-Type": "application/json" },
   });
 
-const imageResponse = () =>
-  new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer, {
-    status: 200,
-    headers: { "Content-Type": "image/jpeg" },
-  });
-
 const IMAGE_URI = "file:///cache/reading-images/555.jpg";
 
-const fakeImageCache = (uri = IMAGE_URI) => {
-  const save = jest.fn(async () => uri);
+const fakeImageCache = (
+  impl: ReadingImageCache["download"] = async () => IMAGE_URI
+) => {
+  const download = jest.fn(impl);
   const clear = jest.fn(async () => {});
-  return { cache: { save, clear } satisfies ReadingImageCache, save, clear };
+  return { cache: { download, clear } satisfies ReadingImageCache, download, clear };
 };
 
 const makeClient = (fetcher: typeof fetch, cache = fakeImageCache().cache) =>
@@ -59,32 +60,34 @@ const wrapper = ({ children }: { children: React.ReactNode }) => {
 };
 
 describe("authenticated reading image through the boundary", () => {
-  it("fetches the image bytes from the permission-checked endpoint with the Bearer token", async () => {
-    let requestedUrl = "";
-    let requestedInit: RequestInit | undefined;
-    const fetcher: typeof fetch = async (input, init) => {
-      if (String(input).endsWith("/token/")) {
+  it("streams the image directly to disk cache with the Bearer token without JS fetch buffering", async () => {
+    const fetchedUrls: string[] = [];
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.endsWith("/token/")) {
         return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
       }
-      requestedUrl = String(input);
-      requestedInit = init;
-      return imageResponse();
+      throw new Error(`Unexpected fetch for ${url}`);
     };
-    const { cache, save } = fakeImageCache();
+    const { cache, download } = fakeImageCache();
     const client = makeClient(fetcher, cache);
     await client.signIn({ username: "reader", password: "secret" });
 
     await expect(client.readingImage(555)).resolves.toBe(IMAGE_URI);
-    expect(requestedUrl).toBe("https://api.test/api/v1/plumber/readings/555/image/");
-    expect(requestedInit?.method ?? "GET").toBe("GET");
-    expect(new Headers(requestedInit?.headers).get("Authorization")).toBe("Bearer access-1");
-    expect(save).toHaveBeenCalledWith(555, new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), "image/jpeg");
+    expect(fetchedUrls).toEqual(["https://api.test/api/v1/token/"]);
+    expect(download).toHaveBeenCalledWith(
+      555,
+      "https://api.test/api/v1/plumber/readings/555/image/",
+      { Authorization: "Bearer access-1" },
+      expect.any(AbortSignal)
+    );
   });
 
-  it("refreshes once and replays the image request", async () => {
-    const authorizations: (string | null)[] = [];
-    let imageRequests = 0;
-    const fetcher: typeof fetch = async (input, init) => {
+  it("refreshes once and replays the streamed image download after a 401", async () => {
+    const authorizations: string[] = [];
+    let attempts = 0;
+    const fetcher: typeof fetch = async (input) => {
       const url = String(input);
       if (url.endsWith("/token/")) {
         return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
@@ -92,24 +95,59 @@ describe("authenticated reading image through the boundary", () => {
       if (url.endsWith("/token/refresh/")) {
         return jsonResponse(200, { access: "access-2" });
       }
-      authorizations.push(new Headers(init?.headers).get("Authorization"));
-      imageRequests += 1;
-      return imageRequests === 1 ? jsonResponse(401, { detail: "expired" }) : imageResponse();
+      throw new Error(`Unexpected fetch for ${url}`);
     };
-    const client = makeClient(fetcher);
+    const { cache } = fakeImageCache(async (_id, _url, headers) => {
+      authorizations.push(headers.Authorization);
+      attempts += 1;
+      if (attempts === 1) throw new ImageDownloadHttpError(401);
+      return IMAGE_URI;
+    });
+    const client = makeClient(fetcher, cache);
     await client.signIn({ username: "reader", password: "secret" });
 
     await expect(client.readingImage(555)).resolves.toBe(IMAGE_URI);
     expect(authorizations).toEqual(["Bearer access-1", "Bearer access-2"]);
   });
 
+  it("expires the session when a 401 persists after refresh", async () => {
+    const onExpired = jest.fn();
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/token/")) {
+        return jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+      }
+      if (url.endsWith("/token/refresh/")) {
+        return jsonResponse(200, { access: "access-2" });
+      }
+      throw new Error(`Unexpected fetch for ${url}`);
+    };
+    const { cache } = fakeImageCache(async () => {
+      throw new ImageDownloadHttpError(401);
+    });
+    const client = makeClient(fetcher, cache);
+    client.setSessionExpiredHandler(onExpired);
+    await client.signIn({ username: "reader", password: "secret" });
+
+    await expect(client.readingImage(555)).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(onExpired).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps denied access distinct from a missing image", async () => {
-    const fetcherFor = (status: number, detail: string): typeof fetch => async (input) =>
-      String(input).endsWith("/token/")
-        ? jsonResponse(200, { access: "access-1", refresh: "refresh-1" })
-        : jsonResponse(status, { detail });
-    const deniedClient = makeClient(fetcherFor(403, "You do not have permission to perform this action."));
-    const missingClient = makeClient(fetcherFor(404, "Not found."));
+    const authFetch: typeof fetch = async () =>
+      jsonResponse(200, { access: "access-1", refresh: "refresh-1" });
+    const deniedClient = makeClient(
+      authFetch,
+      fakeImageCache(async () => {
+        throw new ImageDownloadHttpError(403);
+      }).cache
+    );
+    const missingClient = makeClient(
+      authFetch,
+      fakeImageCache(async () => {
+        throw new ImageDownloadHttpError(404);
+      }).cache
+    );
     await deniedClient.signIn({ username: "reader", password: "secret" });
     await missingClient.signIn({ username: "reader", password: "secret" });
 
@@ -120,6 +158,60 @@ describe("authenticated reading image through the boundary", () => {
     const missing = await missingClient.readingImage(555).catch((cause) => cause);
     expect(missing).toBeInstanceOf(ApiError);
     expect(missing.status).toBe(404);
+  });
+});
+
+describe("fileReadingImageCache streaming adapter", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("streams directly via File.downloadFileAsync with auth headers and idempotent overwrite", async () => {
+    const downloadSpy = jest
+      .spyOn(File, "downloadFileAsync")
+      .mockResolvedValue({ uri: IMAGE_URI } as File);
+    const controller = new AbortController();
+
+    const uri = await fileReadingImageCache.download(
+      555,
+      "https://api.test/api/v1/plumber/readings/555/image/",
+      { Authorization: "Bearer access-1" },
+      controller.signal
+    );
+
+    expect(uri).toBe(IMAGE_URI);
+    expect(downloadSpy).toHaveBeenCalledWith(
+      "https://api.test/api/v1/plumber/readings/555/image/",
+      expect.any(File),
+      {
+        headers: { Authorization: "Bearer access-1" },
+        idempotent: true,
+        signal: controller.signal,
+      }
+    );
+  });
+
+  it("translates native non-2xx download errors into ImageDownloadHttpError", async () => {
+    jest
+      .spyOn(File, "downloadFileAsync")
+      .mockRejectedValueOnce(new Error("Unable to download a file: response has status: 401"))
+      .mockRejectedValueOnce(new Error("Unable to download a file: response has status 403"));
+
+    await expect(
+      fileReadingImageCache.download(
+        555,
+        "https://api.test/api/v1/plumber/readings/555/image/",
+        { Authorization: "Bearer expired" }
+      )
+    ).rejects.toMatchObject({ name: "ImageDownloadHttpError", status: 401 });
+
+    await expect(
+      fileReadingImageCache.download(
+        555,
+        "https://api.test/api/v1/plumber/readings/555/image/",
+        { Authorization: "Bearer other" }
+      )
+    ).rejects.toMatchObject({ name: "ImageDownloadHttpError", status: 403 });
   });
 });
 
