@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { useMemo, useState } from "react";
+import { ActivityIndicator, FlatList, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
@@ -53,6 +53,20 @@ export function HistoryScreen({
   const [statusFilter, setStatusFilter] = useState<ReadingState | null>(null);
 
   const selected = result.readings.find((reading) => reading.reading_id === selectedId) ?? null;
+  const periods = useMemo(
+    () => [...new Set(result.readings.map((reading) => reading.billing_period))].sort(),
+    [result.readings]
+  );
+  const filtered = useMemo(
+    () =>
+      result.readings.filter(
+        (reading) =>
+          (!periodFilter || reading.billing_period === periodFilter) &&
+          (!statusFilter || reading.status === statusFilter)
+      ),
+    [result.readings, periodFilter, statusFilter]
+  );
+  const filtersActive = periodFilter !== null || statusFilter !== null;
 
   if (selected) {
     return (
@@ -66,43 +80,50 @@ export function HistoryScreen({
     );
   }
 
-  const periods = [...new Set(result.readings.map((reading) => reading.billing_period))].sort();
-  const filtered = result.readings.filter(
-    (reading) =>
-      (!periodFilter || reading.billing_period === periodFilter) &&
-      (!statusFilter || reading.status === statusFilter)
-  );
-  const filtersActive = periodFilter !== null || statusFilter !== null;
+  if (result.status !== "ready" || result.readings.length === 0) {
+    return (
+      <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
+        <Text variant="h1" className="text-left text-foreground">
+          History
+        </Text>
+
+        {result.status === "loading" ? (
+          <View className="items-center gap-2 py-8">
+            <ActivityIndicator accessibilityLabel="Loading reading history" />
+            <Text className="text-muted">Loading your readings{"\u2026"}</Text>
+          </View>
+        ) : result.status === "error" ? (
+          <View className="items-center gap-3 py-8">
+            <Text accessibilityRole="alert" className="text-center text-destructive">
+              {result.error ?? "Couldn't load reading history."}
+            </Text>
+            <Button accessibilityLabel="Try again" onPress={result.refresh}>
+              <Text>Try again</Text>
+            </Button>
+          </View>
+        ) : (
+          <View className="items-center gap-2 py-8">
+            <Text className="text-center text-foreground">No readings yet.</Text>
+            <Text className="text-center text-sm text-muted">
+              Submitted readings appear here after they reach the server.
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+    );
+  }
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-3 p-4">
-      <Text variant="h1" className="text-left text-foreground">
-        History
-      </Text>
-
-      {result.status === "loading" ? (
-        <View className="items-center gap-2 py-8">
-          <ActivityIndicator accessibilityLabel="Loading reading history" />
-          <Text className="text-muted">Loading your readings{"\u2026"}</Text>
-        </View>
-      ) : result.status === "error" ? (
-        <View className="items-center gap-3 py-8">
-          <Text accessibilityRole="alert" className="text-center text-destructive">
-            {result.error ?? "Couldn't load reading history."}
+    <FlatList
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-2 p-4"
+      data={filtered}
+      keyExtractor={(reading) => String(reading.reading_id)}
+      ListHeaderComponent={
+        <View className="gap-3 pb-1">
+          <Text variant="h1" className="text-left text-foreground">
+            History
           </Text>
-          <Button accessibilityLabel="Try again" onPress={result.refresh}>
-            <Text>Try again</Text>
-          </Button>
-        </View>
-      ) : result.readings.length === 0 ? (
-        <View className="items-center gap-2 py-8">
-          <Text className="text-center text-foreground">No readings yet.</Text>
-          <Text className="text-center text-sm text-muted">
-            Submitted readings appear here after they reach the server.
-          </Text>
-        </View>
-      ) : (
-        <>
           <View className="gap-2">
             <Text className="text-sm font-medium text-foreground">Billing period</Text>
             <View className="flex-row flex-wrap gap-2">
@@ -137,51 +158,51 @@ export function HistoryScreen({
               ))}
             </View>
           </View>
-
-          {filtered.length === 0 ? (
-            <View className="items-center gap-2 py-8">
-              <Text className="text-center text-foreground">No readings match these filters.</Text>
-              <Button accessibilityLabel="Clear filters" onPress={() => {
-                setPeriodFilter(null);
-                setStatusFilter(null);
-              }}>
-                <Text>Clear filters</Text>
-              </Button>
-            </View>
-          ) : (
-            <View className="gap-2">
-              {filtered.map((reading) => (
-                <Pressable
-                  key={reading.reading_id}
-                  accessibilityLabel={`Reading ${reading.account_number} ${reading.billing_period} ${reading.reading_date}`}
-                  accessibilityRole="button"
-                  onPress={() => setSelectedId(reading.reading_id)}
-                  className="gap-1 rounded-md border border-border bg-card p-3 active:bg-accent"
-                >
-                  <Text className="font-semibold text-foreground">
-                    {reading.account_number} {"\u00B7"} Meter {reading.meter_serial_number}
-                  </Text>
-                  <Text className="text-sm text-muted">
-                    Period {reading.billing_period} {"\u00B7"} Reading date {reading.reading_date}
-                  </Text>
-                  <Text className="text-sm text-foreground">
-                    {REVIEW_LABEL[reading.status]} {"\u00B7"} Consumption {reading.consumption}
-                  </Text>
-                  {reading.has_image ? (
-                    <Text className="text-sm text-muted">Meter photo attached</Text>
-                  ) : null}
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {filtersActive && filtered.length > 0 ? (
-            <Text className="text-sm text-muted">
-              Showing {filtered.length} of {result.readings.length} readings.
-            </Text>
+        </View>
+      }
+      ListEmptyComponent={
+        <View className="items-center gap-2 py-8">
+          <Text className="text-center text-foreground">No readings match these filters.</Text>
+          <Button
+            accessibilityLabel="Clear filters"
+            onPress={() => {
+              setPeriodFilter(null);
+              setStatusFilter(null);
+            }}
+          >
+            <Text>Clear filters</Text>
+          </Button>
+        </View>
+      }
+      ListFooterComponent={
+        filtersActive && filtered.length > 0 ? (
+          <Text className="pt-1 text-sm text-muted">
+            Showing {filtered.length} of {result.readings.length} readings.
+          </Text>
+        ) : undefined
+      }
+      renderItem={({ item: reading }) => (
+        <Pressable
+          accessibilityLabel={`Reading ${reading.account_number} ${reading.billing_period} ${reading.reading_date}`}
+          accessibilityRole="button"
+          onPress={() => setSelectedId(reading.reading_id)}
+          className="gap-1 rounded-md border border-border bg-card p-3 active:bg-accent"
+        >
+          <Text className="font-semibold text-foreground">
+            {reading.account_number} {"\u00B7"} Meter {reading.meter_serial_number}
+          </Text>
+          <Text className="text-sm text-muted">
+            Period {reading.billing_period} {"\u00B7"} Reading date {reading.reading_date}
+          </Text>
+          <Text className="text-sm text-foreground">
+            {REVIEW_LABEL[reading.status]} {"\u00B7"} Consumption {reading.consumption}
+          </Text>
+          {reading.has_image ? (
+            <Text className="text-sm text-muted">Meter photo attached</Text>
           ) : null}
-        </>
+        </Pressable>
       )}
-    </ScrollView>
+    />
   );
 }
 

@@ -181,6 +181,17 @@ describe("ApiClient", () => {
     expect(classifyFailure(authError)).toBe("retryable");
 
     // Helper for authenticated client where /token/ succeeds and subsequent requests hang.
+    const hungImageCache = {
+      download: (_readingId: number, _url: string, _headers: Record<string, string>, signal?: AbortSignal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+            { once: true }
+          );
+        }),
+      clear: async () => {},
+    };
     const makeHungAuthedClient = async () => {
       let authed = false;
       const fetcher: typeof fetch = (input, init) => {
@@ -190,7 +201,13 @@ describe("ApiClient", () => {
         }
         return hungFetch()(input, init);
       };
-      const client = new ApiClient("https://api.test/api/v1", new FakeTokenStore(), fetcher, undefined, 25);
+      const client = new ApiClient(
+        "https://api.test/api/v1",
+        new FakeTokenStore(),
+        fetcher,
+        hungImageCache,
+        25
+      );
       await client.signIn({ username: "reader", password: "secret" });
       return client;
     };

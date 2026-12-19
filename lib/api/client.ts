@@ -9,7 +9,11 @@ import type {
   WorklistAssignment,
 } from "@/lib/api/types";
 import { secureTokenStore, TokenStoreError, type TokenStore } from "@/lib/api/tokenStore";
-import { fileReadingImageCache, type ReadingImageCache } from "@/lib/readings/imageCache";
+import {
+  fileReadingImageCache,
+  ImageDownloadHttpError,
+  type ReadingImageCache,
+} from "@/lib/readings/imageCache";
 
 type Fetch = typeof fetch;
 
@@ -148,19 +152,62 @@ export class ApiClient {
   }
 
   /**
-   * Meter photo bytes through the permission-checked image endpoint. The
-   * server `image_url` is never fetched as public media.
+   * Stream meter photo directly to disk cache through the permission-checked
+   * image endpoint, refreshing once and replaying on a 401. The server
+   * `image_url` is never fetched as public media, and bytes are never buffered
+   * in JavaScript memory.
    */
   async readingImage(readingId: number): Promise<string> {
-    return this.withAuth(`/plumber/readings/${readingId}/image/`, {}, async (response) => {
-      if (!response.ok) {
-        const body: unknown = await response.json().catch(() => ({}));
-        throw apiError(body, response.status);
+    const url = this.url(`/plumber/readings/${readingId}/image/`);
+    const downloadOnce = async (access: string) => {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, this.timeoutMs);
+      try {
+        return await this.imageCache.download(
+          readingId,
+          url,
+          { Authorization: `Bearer ${access}` },
+          controller.signal
+        );
+      } catch (error) {
+        if (timedOut) {
+          throw new Error("Request timed out. Check your connection and try again.");
+        }
+        if (error instanceof ImageDownloadHttpError) {
+          throw new ApiError("Request failed. Try again.", error.status);
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const contentType = response.headers.get("Content-Type")?.split(";")[0] || "image/jpeg";
-      return this.imageCache.save(readingId, bytes, contentType);
-    });
+    };
+
+    try {
+      const access = this.accessToken ?? (await this.refreshAccess());
+      try {
+        return await downloadOnce(access);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          return await downloadOnce(await this.refreshAccess());
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status === 401 &&
+        !(error instanceof SessionExpiredError)
+      ) {
+        await this.clearSession();
+        this.onSessionExpired();
+        throw new SessionExpiredError();
+      }
+      throw error;
+    }
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
